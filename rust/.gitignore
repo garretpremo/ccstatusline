@@ -1,0 +1,6 @@
+/target
+/legacy-dist
+/parity/.work
+/bench/.work
+/bench/bin
+__pycache__

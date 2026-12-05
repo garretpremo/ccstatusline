@@ -1,0 +1,475 @@
+"""Parity cases: each is a settings file, a status payload and the machine
+state both implementations render against. Cases are generated as small
+matrices so every option is exercised alone and in combination."""
+import itertools
+import json
+
+NOW_MS = 1_796_240_000_000  # 2026-12-02T19:33:20Z
+
+
+def item(kind, **options):
+    return {'id': options.pop('id', kind), 'type': kind, **options}
+
+
+def text(value, **options):
+    return item('custom-text', customText=value, **options)
+
+
+def sep(**options):
+    return item('separator', **options)
+
+
+def flex():
+    return item('flex-separator')
+
+
+def case(name, lines, payload=None, width='80', settings=None, **extra):
+    env = dict(extra.pop('env', {}))
+    if width is not None:
+        env['CCSTATUSLINE_WIDTH'] = width
+    return {
+        'name': name,
+        'settings': {'version': 4, 'lines': lines, **(settings or {})},
+        'payload': {'session_id': 'sess-1', **(payload or {})},
+        'now_ms': extra.pop('now_ms', NOW_MS),
+        'env': env,
+        **extra,
+    }
+
+
+def no_terminal(name, lines, **extra):
+    """A case where both implementations find a cached "no terminal" result."""
+    files = {'.cache/ccstatusline/terminal-width.json': {'version': 1, 'entries': {'sess-1': {'width': None, 'createdAt': NOW_MS - 1000}}}}
+    return case(name, lines, width=None, files=files, **extra)
+
+
+def layout_cases():
+    cases = []
+    a, b, c = text('alpha'), text('beta', color='cyan'), text('gamma', color='red', bold=True)
+    for level in (0, 1, 2, 3):
+        base = {'colorLevel': level}
+        cases.append(case(f'layout/level{level}/basic', [[a, sep(), b, flex(), c]], settings=base))
+        cases.append(case(f'layout/level{level}/colors', [[
+            text('x', color='brightBlack'), text('y', color='ansi256:208'), text('z', color='hex:ff8800'),
+            text('bg', backgroundColor='bgBlue'), text('bg2', color='white', backgroundColor='ansi256:52'),
+            text('bg3', backgroundColor='hex:102030'), text('dim', dim=True), text('a (b) c', dim='parens'),
+            text('(p) q', dim='parens', bold=True), text('fgname', backgroundColor='red'), text('bright', backgroundColor='bgBrightYellow')]], settings=base))
+        cases.append(case(f'layout/level{level}/padding', [[a, sep(), b, flex(), text('p', backgroundColor='bgRed')]], settings={**base, 'defaultPadding': ' '}))
+        cases.append(no_terminal(f'layout/level{level}/no-terminal', [[a, sep(character=' '), flex(), b, sep(), c]], settings=base))
+        for override in ({'overrideForegroundColor': 'green'}, {'overrideBackgroundColor': 'bgMagenta'}, {'globalBold': True},
+                         {'overrideForegroundColor': 'none', 'overrideBackgroundColor': ''}, {'inheritSeparatorColors': True},
+                         {'overrideForegroundColor': 'hex:00ff00', 'defaultPadding': ' ', 'defaultSeparator': '|'}):
+            tag = '+'.join(sorted(override))
+            cases.append(case(f'layout/level{level}/override/{tag}', [[a, sep(), b, sep(color='yellow'), c, flex(), text('end', backgroundColor='bgCyan')]], settings={**base, **override}))
+
+    for character in ('|', ' ', ',', '-', '::', '', '/'):
+        cases.append(case(f'layout/separator/{character!r}', [[a, sep(character=character), b, sep(character=character, color='magenta', bold=True), c]]))
+        cases.append(case(f'layout/default-separator/{character!r}', [[a, b, flex(), c, sep(), text('z')]], settings={'defaultSeparator': character}))
+        cases.append(case(f'layout/default-separator-inherit/{character!r}', [[a, b, sep(), c, text('m', merge=True), text('n')]], settings={'defaultSeparator': character, 'inheritSeparatorColors': True}))
+
+    empty = text('')
+    arrangements = {
+        'leading-sep': [sep(), a, sep(), b],
+        'trailing-sep': [a, sep(), b, sep(), sep()],
+        'empty-middle': [a, sep(), empty, sep(), b],
+        'empty-middle-spacing': [a, sep(character=' '), empty, sep(), b],
+        'empty-middle-spacing2': [a, sep(), empty, sep(character=' '), b],
+        'double-sep': [a, sep(), sep(character='-'), b],
+        'empty-first': [empty, sep(), a, sep(), b],
+        'all-empty': [empty, sep(), empty],
+        'flex-edges': [flex(), a, flex(), b, flex()],
+        'flex-sep': [a, sep(), flex(), sep(), b],
+        'flex-spacing': [a, sep(character=' '), flex(), sep(character=' '), b],
+        'two-flex': [a, flex(), b, flex(), c],
+        'three-flex-odd': [a, flex(), b, flex(), c, flex(), text('dd')],
+        'merge': [text('(', merge=True), b, text(')'), sep(), c],
+        'merge-no-padding': [text('(', merge='no-padding'), text('mid', merge='no-padding'), text(')'), sep(), c],
+        'merge-empty-target': [text('icon', merge=True), empty, sep(), c],
+        'merge-hidden-target': [text('icon', merge=True, metadata={'hide': 'merge-target-hidden'}), empty, sep(), c],
+        'merge-hidden-target-back': [empty, text('icon', metadata={'hide': 'merge-target-hidden'}), sep(), c],
+        'merge-hidden-chain': [text('i', merge=True, metadata={'hide': 'merge-target-hidden'}), text('', merge=True), text('j', metadata={'hide': 'merge-target-hidden'}), sep(), c],
+        'merge-chain-empty': [a, text('m', merge=True), text('', merge=True), text('', merge=False), sep(), b],
+        'merge-across-empty': [text('m', merge=True), text('', merge=True), b, sep(), c],
+        'merge-then-sep': [a, text('m', merge=True), empty, sep(), b],
+        'only-seps': [sep(), sep()],
+        'only-flex': [flex()],
+        'spaces-only': [text('   ')],
+    }
+    for name, line in arrangements.items():
+        for padding, default_separator in itertools.product((None, ' ', '  '), (None, '|')):
+            settings = {}
+            if padding is not None:
+                settings['defaultPadding'] = padding
+            if default_separator is not None:
+                settings['defaultSeparator'] = default_separator
+            cases.append(case(f'layout/arrange/{name}/pad={padding!r}/sep={default_separator!r}', [line, [a]], settings=settings))
+            cases.append(no_terminal(f'layout/arrange-no-terminal/{name}/pad={padding!r}/sep={default_separator!r}', [line], settings=settings))
+    for side in ('left', 'right', 'both'):
+        cases.append(case(f'layout/padding-side/{side}', [[a, sep(), text('b', backgroundColor='bgRed'), text('m', merge='no-padding'), c]], settings={'defaultPadding': ' ', 'defaultPaddingSide': side}))
+
+    long_line = [text('The quick brown fox', color='green'), sep(), text('jumps over', bold=True), flex(), text('the lazy dog', backgroundColor='bgBlue')]
+    for width in list(range(1, 14)) + [20, 30, 40, 45, 46, 47, 48, 49, 50, 60, 200]:
+        cases.append(case(f'layout/width/{width}', [long_line, [text('short')]], width=str(width)))
+    cases.append(case('layout/width/columns-env', [long_line], width=None, env={'COLUMNS': '70'}))
+    cases.append(case('layout/width/override-beats-columns', [long_line], width='50', env={'COLUMNS': '70'}))
+    cases.append(case('layout/width/bad-override', [long_line], width='abc', env={'COLUMNS': '33'}))
+    cases.append(case('layout/minimalist', [[item('model'), sep(), item('claude-session-id')]], payload={'model': 'opus'}, settings={'minimalistMode': True}))
+    cases.append(case('layout/empty-lines', [[], [a], [], [text('')], [b]]))
+    return cases
+
+
+def widget_cases():
+    cases = []
+    models = ['opus', {'display_name': 'Fable 5.2'}, {'display_name': 'Opus 4.1 (1M context)'}, {'id': 'claude-x'}, {'display_name': '', 'id': 'claude-x'}, {'display_name': 'A (b) c'}, {}, 'Weird  (x) (y)']
+    for index, model in enumerate(models):
+        for options in ({}, {'rawValue': True}, {'metadata': {'label': 'M:'}}):
+            cases.append(case(f'widget/model/{index}/{sorted(options)}', [[item('model', **options)]], payload={'model': model}))
+    cases.append(case('widget/model/absent', [[item('model'), sep(), text('after')]]))
+    for options in ({}, {'rawValue': True}, {'metadata': {'label': ''}}, {'color': 'yellow', 'metadata': {'hideNoGit': 'false'}}):
+        cases.append(case(f'widget/session-id/{sorted(options)}', [[item('claude-session-id', **options)]], payload={'session_id': '3f1c2a9e-7b4d-4c6a-8e21-5d0f9a6b7c13'}))
+    cases.append(case('widget/session-id/empty', [[item('claude-session-id')]], payload={'session_id': ''}))
+
+    paths = ['/', '/srv', '/srv/app', '/home/user/work/WebApp', '/var/.hidden/lib/app', '/a/b/c/d/e/f', '/srv/my app/x#y', '/srv//double//slash', '/trailing/slash/', '']
+    variants = [
+        {}, {'rawValue': True}, {'metadata': {'fishStyle': 'true'}}, {'rawValue': True, 'metadata': {'fishStyle': 'true'}},
+        {'metadata': {'abbreviateHome': 'true'}}, {'metadata': {'segments': '2'}}, {'metadata': {'segments': '1', 'abbreviateHome': 'true'}},
+        {'metadata': {'segments': '0'}}, {'metadata': {'segments': 'abc'}}, {'metadata': {'linkTo': 'file'}}, {'metadata': {'linkTo': 'vscode', 'fishStyle': 'true'}},
+        {'metadata': {'linkTo': 'zed'}}, {'metadata': {'linkTo': 'cursor'}}, {'metadata': {'linkTo': 'nope'}}, {'character': '>'}, {'character': ''},
+        {'metadata': {'label': 'dir '}},
+    ]
+    for (path_index, path), (variant_index, variant) in itertools.product(enumerate(paths), enumerate(variants)):
+        cases.append(case(f'widget/cwd/{path_index}/{variant_index}', [[item('current-working-dir', **variant), flex(), text('end')]], payload={'cwd': path}, width='60'))
+    cases.append(case('widget/cwd/home-itself', [[item('current-working-dir', metadata={'fishStyle': 'true'})]], payload={'cwd': '__HOME__'}))
+    cases.append(case('widget/cwd/under-home', [[item('current-working-dir', metadata={'fishStyle': 'true'}), sep(), item('current-working-dir', id='b', metadata={'abbreviateHome': 'true', 'segments': '1'})]], payload={'cwd': '__HOME__/work/WebApp'}))
+    cases.append(case('widget/cwd/link-truncated', [[item('current-working-dir', metadata={'linkTo': 'file'})]], payload={'cwd': '/a/very/long/path/that/will/not/fit'}, width='20'))
+
+    memory = [(64_000_000, 16_000_000), (16_384_000, 8_192_000), (1_048_576, 524_288), (1_048_576, 1_047_552), (2_000, 500), (1_073_217_536 // 1024, 0),
+              (65_536_000, 65_535_000), (1_048_000, 0), (1_047_500, 0), (1_024, 1_023), (33_554_432, 16_724_582), (131_072_000, 3_355_443)]
+    for index, memory_kb in enumerate(memory):
+        for options in ({}, {'rawValue': True}):
+            cases.append(case(f'widget/memory/{index}/{sorted(options)}', [[item('free-memory', **options)]], memory_kb=memory_kb))
+    return cases
+
+
+def ts(seconds):
+    """An ISO timestamp `seconds` after a fixed base."""
+    base = 1_796_230_000 + seconds
+    import datetime
+    return datetime.datetime.fromtimestamp(base, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.') + '%03dZ' % (seconds % 1000)
+
+
+def assistant(seconds, message_id, usage, stop='end_turn', **extra):
+    message = {'id': message_id, 'model': 'claude-fable-5-2', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'x' * 40}], 'usage': usage}
+    if stop != 'ABSENT':
+        message['stop_reason'] = stop
+    return {'type': 'assistant', 'timestamp': ts(seconds), 'message': message, **extra}
+
+
+def usage(i=0, o=0, cr=0, cc=0):
+    return {'input_tokens': i, 'output_tokens': o, 'cache_read_input_tokens': cr, 'cache_creation_input_tokens': cc}
+
+
+def user(seconds, content='hello'):
+    return {'type': 'user', 'timestamp': ts(seconds), 'message': {'role': 'user', 'content': content}}
+
+
+def boundary(seconds, trigger=None, pre=None, post=None, **extra):
+    meta = {key: value for key, value in (('trigger', trigger), ('preTokens', pre), ('postTokens', post)) if value is not None}
+    record = {'type': 'system', 'subtype': 'compact_boundary', 'timestamp': ts(seconds), **extra}
+    if meta:
+        record['compactMetadata'] = meta
+    return record
+
+
+def jsonl(records, newline='\n', trailing=True):
+    lines = [record if isinstance(record, str) else json.dumps(record) for record in records]
+    return newline.join(lines) + (newline if trailing else '')
+
+
+TRANSCRIPTS = {
+    'empty': '',
+    'simple': jsonl([user(0), assistant(5, 'm1', usage(1200, 300, 5000, 800)), user(60), assistant(70, 'm2', usage(40, 2500, 7000, 100))]),
+    'big-numbers': jsonl([assistant(5, 'm1', usage(999_949, 999_950, 1_000_000, 534_000)), assistant(9, 'm2', usage(1, 0, 12_345_678, 0))]),
+    'streaming': jsonl([user(0), assistant(1, 'm1', usage(100, 1, 5000, 0), stop=None), assistant(2, 'm1', usage(100, 40, 5000, 0), stop=None),
+                        assistant(3, 'm1', usage(100, 90, 5000, 0), stop='tool_use'), assistant(4, 'm2', usage(10, 5, 6000, 10), stop=None), assistant(5, 'm2', usage(10, 80, 6000, 10), stop='end_turn')]),
+    'in-flight': jsonl([assistant(1, 'm1', usage(100, 50, 5000, 0)), assistant(4, 'm2', usage(10, 5, 6000, 10), stop=None)]),
+    'in-flight-repeat': jsonl([assistant(1, 'm1', usage(100, 50, 5000, 0)), assistant(4, 'm2', usage(10, 5, 6000, 10), stop=None), assistant(5, 'm2', usage(10, 9, 6000, 10), stop=None)]),
+    'no-stop-field': jsonl([assistant(1, 'm1', usage(100, 50, 5000, 0), stop='ABSENT'), assistant(2, 'm1', usage(100, 70, 5000, 0), stop='ABSENT'), assistant(3, 'm2', usage(7, 8, 9, 10), stop='ABSENT')]),
+    'stop-field-appears-late': jsonl([assistant(1, 'm1', usage(100, 50, 5000, 0), stop='ABSENT'), assistant(2, 'm2', usage(1, 2, 3, 4)), assistant(3, 'm3', usage(5, 6, 7, 8), stop='')]),
+    'sidechain': jsonl([assistant(1, 'm1', usage(100, 50, 5000, 0)), assistant(9, 's1', usage(900, 900, 900, 900), isSidechain=True), assistant(10, 'e1', usage(1, 1, 1, 1), isApiErrorMessage=True),
+                        assistant(11, 'e2', usage(2, 2, 2, 2), isApiErrorMessage='yes'), assistant(12, 'e3', usage(3, 3, 3, 3), isSidechain='true')]),
+    'out-of-order': jsonl([assistant(50, 'm1', usage(100, 50, 5000, 0)), assistant(10, 'm2', usage(1, 1, 1, 1)), assistant(50, 'm3', usage(9, 9, 9, 9))]),
+    'compaction': jsonl([assistant(1, 'm1', usage(100, 50, 150_000, 0)), boundary(2, 'auto', 180_000, 30_000), assistant(3, 'm2', usage(50, 20, 28_000, 2000)),
+                         boundary(4, 'manual', 90_000, 20_000), boundary(5), boundary(6, 'weird', 10, 50), boundary(7, 'auto', 5, 1, isSidechain=True)]),
+    'compaction-last': jsonl([assistant(1, 'm1', usage(100, 50, 150_000, 0)), boundary(2, 'auto', 180_000, 31_234)]),
+    'compaction-last-no-post': jsonl([assistant(1, 'm1', usage(100, 50, 150_000, 0)), boundary(2, 'auto')]),
+    'compaction-with-usage': jsonl([assistant(1, 'm1', usage(100, 50, 150_000, 0)), {**boundary(2, 'auto', 180_000, 30_000), 'message': {'id': 'b1', 'stop_reason': 'end_turn', 'usage': usage(5, 5, 5, 5)}}, assistant(1, 'm2', usage(7, 7, 7, 7))]),
+    'compaction-then-inflight': jsonl([assistant(1, 'm1', usage(100, 50, 150_000, 0)), boundary(2, 'auto', 180_000, 30_000), assistant(3, 'm2', usage(50, 20, 28_000, 2000), stop=None)]),
+    'odd-shapes': jsonl(['5', 'null', '"text"', '[1,2,{"message":{"usage":{"input_tokens":9}}}]', '{}', '{"message":5}', '{"message":{"usage":5}}', '{"message":{"usage":0}}', '{"message":{"usage":""}}',
+                         '{"message":{"usage":"x","stop_reason":"s"}}', '{"message":{"usage":[]}}', '{"message":{"usage":{}}}', '{"message":{"usage":{"input_tokens":-5,"output_tokens":"7","cache_read_input_tokens":2.5}},"timestamp":"' + ts(1) + '"}',
+                         '{"message":{"id":"","usage":{"input_tokens":3},"stop_reason":"x"}}', '{"message":{"id":7,"usage":{"input_tokens":4},"stop_reason":"x"}}', '{"message":{"usage":{"input_tokens":1},"usage":{"input_tokens":50},"stop_reason":"x"}}',
+                         '{"type":"system","subtype":"compact_boundary","compactMetadata":"x"}', '{"type":"system","subtype":"compact_boundary","compactMetadata":{"preTokens":"9","postTokens":3}}', '']),
+    'garbage-line': jsonl([assistant(1, 'm1', usage(100, 50, 5000, 0)), 'not json at all "usage"']),
+    'crlf-bom': chr(0xFEFF) + jsonl([assistant(1, 'm1', usage(100, 50, 5000, 0)), assistant(2, 'm2', usage(1, 2, 3, 4))], newline='\r\n'),
+    'blank-lines': '\n\n' + jsonl([assistant(1, 'm1', usage(100, 50, 5000, 0))]) + '\n\n' + jsonl([assistant(2, 'm2', usage(1, 2, 3, 4))], trailing=False),
+    'truncated-tail': jsonl([assistant(1, 'm1', usage(100, 50, 5000, 0))]) + json.dumps(assistant(2, 'm2', usage(1, 2, 3, 4)))[:150],
+    'no-timestamps': jsonl([{'type': 'assistant', 'message': {'id': 'm1', 'stop_reason': 'x', 'usage': usage(11, 22, 33, 44)}}]),
+    'effort-change': jsonl([user(0, '<local-command-stdout>Set effort level to high</local-command-stdout>'), assistant(1, 'm1', usage(1, 1, 1, 1))]),
+    'effort-mention-in-tool': jsonl([{'type': 'user', 'timestamp': ts(0), 'message': {'content': [{'type': 'tool_result', 'content': '<local-command-stdout>Set effort level to high'}]}}, assistant(1, 'm1', usage(1, 1, 1, 1))]),
+}
+
+CONTEXT_PAYLOADS = {
+    'none': {},
+    'size-only': {'context_window': {'context_window_size': 200_000}},
+    'object': {'context_window': {'context_window_size': 200_000, 'total_input_tokens': 51_000, 'total_output_tokens': 4_200, 'current_usage': usage(1000, 9999, 49_000, 2000)}},
+    'number': {'context_window': {'context_window_size': 1_000_000, 'current_usage': 420_000, 'total_input_tokens': 0, 'total_output_tokens': 0}},
+    'percent': {'context_window': {'context_window_size': 200_000, 'used_percentage': 12.5, 'remaining_percentage': 87.5}},
+    'over': {'context_window': {'context_window_size': 200_000, 'current_usage': 250_000}},
+    'tiny': {'context_window': {'context_window_size': 200_000, 'current_usage': 999}},
+    'half': {'context_window': {'context_window_size': 200_000, 'current_usage': usage(0, 0, 100_500, 0)}},
+    'nulls': {'context_window': {'context_window_size': None, 'current_usage': None, 'used_percentage': None}},
+    'zero-size': {'context_window': {'context_window_size': 0, 'current_usage': 5}},
+    'null-window': {'context_window': None},
+    'with-model': {'model': {'id': 'claude-fable-5-2', 'display_name': 'Fable 5.2'}, 'context_window': {'context_window_size': 200_000, 'current_usage': 50_000}},
+}
+
+
+def transcript_cases():
+    cases = []
+    token_line = [item('tokens-input'), sep(), item('tokens-cached', rawValue=True), sep(character=','), item('tokens-output'), sep(), item('tokens-total'), sep(),
+                  item('compaction-counter'), sep(), item('context-bar', metadata={'display': 'slider'}), flex(), item('tokens-output', id='hz', metadata={'hide': 'zero'})]
+    for name, content in TRANSCRIPTS.items():
+        files = {f'transcripts/{name}.jsonl': {'content': content}}
+        payload = {'transcript_path': f'__HOME__/transcripts/{name}.jsonl'}
+        cases.append(case(f'transcript/{name}/tokens', [token_line], payload=payload, files=files, width='160'))
+        cases.append(case(f'transcript/{name}/tokens+window', [token_line], payload={**payload, **CONTEXT_PAYLOADS['object']}, files=files, width='160'))
+        compaction_line = [item('compaction-counter', id=f'c{index}', metadata=metadata) for index, metadata in enumerate([
+            {}, {'format': 'text-and-number', 'showTriggers': 'true', 'showReclaimed': 'true'}, {'format': 'number', 'showReclaimed': 'true', 'symbolReclaimed': ''},
+            {'showReclaimed': 'true', 'symbolReclaimed': '-'}, {'metric': 'auto'}, {'metric': 'manual'}, {'metric': 'unknown'}, {'metric': 'reclaimed'}, {'metric': 'count', 'hide': 'zero'},
+            {'metric': 'reclaimed', 'hide': 'zero'}, {'hide': 'zero', 'format': 'bogus'}])]
+        cases.append(case(f'transcript/{name}/compaction', [compaction_line], payload=payload, files=files, width='200', settings={'defaultSeparator': '|'}))
+        cases.append(case(f'transcript/{name}/effort', [[item('thinking-effort'), sep(), item('tokens-total')]], payload=payload, files=files))
+        cases.append(case(f'transcript/{name}/effort-in-payload', [[item('thinking-effort'), sep(), item('tokens-total')]], payload={**payload, 'effort': {'level': 'high'}}, files=files))
+    cases.append(case('transcript/missing-file', [token_line], payload={'transcript_path': '__HOME__/transcripts/nope.jsonl'}, width='160'))
+    cases.append(case('transcript/empty-path', [token_line], payload={'transcript_path': ''}, width='160'))
+    cases.append(case('transcript/directory-path', [token_line], payload={'transcript_path': '__HOME__'}, width='160'))
+
+    modes = [{}, {'display': 'progress'}, {'display': 'slider'}, {'display': 'slider-only'}, {'display': 'line'}, {'display': 'bogus'}]
+    files = {'transcripts/simple.jsonl': {'content': TRANSCRIPTS['simple']}, 'transcripts/compaction-last.jsonl': {'content': TRANSCRIPTS['compaction-last']}}
+    for (payload_name, payload), (mode_index, mode) in itertools.product(CONTEXT_PAYLOADS.items(), enumerate(modes)):
+        line = [item('context-bar', metadata=mode), sep(), item('context-bar', id='raw', rawValue=True, metadata={**mode, 'label': 'ctx '}), flex(), item('tokens-input'), sep(), item('tokens-output')]
+        cases.append(case(f'context/{payload_name}/{mode_index}', [line], payload=payload, width='170'))
+        for transcript in ('simple', 'compaction-last'):
+            cases.append(case(f'context/{payload_name}/{mode_index}/{transcript}', [line], payload={**payload, 'transcript_path': f'__HOME__/transcripts/{transcript}.jsonl'}, files=files, width='170'))
+    return cases
+
+
+def effort_cases():
+    cases = []
+    levels = ['low', 'medium', 'high', 'xhigh', 'max', 'HIGH', 'ultra', 'super-max', 'x', '--', '', 'has space', 'a' * 21, None, 'ABSENT', 'NO-OBJECT', 'NULL-OBJECT']
+    variants = [{}, {'rawValue': True}, {'metadata': {'brackets': '[]'}}, {'metadata': {'brackets': '()', 'levelColors': 'true'}}, {'metadata': {'levelColors': 'true', 'bracketColor': 'widget', 'brackets': '<>'}},
+                {'color': 'brightBlack', 'metadata': {'levelColors': 'true', 'brackets': '{}', 'levelColor.high': 'hex:ff00ff', 'levelColor.low': 'ansi256:33', 'label': 'E:'}},
+                {'metadata': {'brackets': 'xx', 'levelColors': 'false'}}, {'bold': True, 'backgroundColor': 'bgBlue', 'metadata': {'levelColors': 'true'}}]
+    claude_settings = {'none': None, 'medium': {'effortLevel': 'Medium'}, 'number': {'effortLevel': 5}, 'odd': {'effortLevel': 'turbo-9'}, 'empty': {}}
+    for (level_index, level), (variant_index, variant) in itertools.product(enumerate(levels), enumerate(variants)):
+        payload = {}
+        if level == 'NULL-OBJECT':
+            payload['effort'] = None
+        elif level == 'NO-OBJECT':
+            pass
+        elif level == 'ABSENT':
+            payload['effort'] = {}
+        else:
+            payload['effort'] = {'level': level}
+        for settings_name, claude in claude_settings.items():
+            if settings_name != 'none' and level_index < 13 and level not in ('x', '--', '', 'has space'):
+                continue
+            files = {'.claude/settings.json': claude} if claude is not None else {}
+            for color_level in ((0, 1, 2, 3) if settings_name == 'none' else (2,)):
+                cases.append(case(f'effort/{level_index}/{variant_index}/{settings_name}/level{color_level}', [[item('thinking-effort', **variant), sep(), text('after')]], payload=payload, files=files, settings={'colorLevel': color_level}))
+    for override in ({'overrideForegroundColor': 'green'}, {'overrideBackgroundColor': 'bgRed'}, {'globalBold': True}):
+        cases.append(case(f'effort/override/{sorted(override)}', [[item('thinking-effort', metadata={'levelColors': 'true', 'brackets': '()'}), sep(), text('after')]], payload={'effort': {'level': 'max'}}, settings=override))
+    cases.append(case('effort/claude-config-dir', [[item('thinking-effort')]], files={'alt/settings.json': {'effortLevel': 'low'}}, env={'CLAUDE_CONFIG_DIR': '__HOME__/alt'}))
+    cases.append(case('effort/broken-claude-settings', [[item('thinking-effort')]], files={'.claude/settings.json': {'content': '{broken'}}))
+    return cases
+
+
+REPO = 'git init -q -b main repo && cd repo && printf "one\\ntwo\\nthree\\n" > a.txt && git add a.txt && git commit -q -m first'
+GIT_SETUPS = {
+    'no-repo': 'mkdir repo',
+    'clean': REPO,
+    'branch-slash': REPO + ' && git checkout -q -b feature/login-page',
+    'branch-deep': REPO + ' && git checkout -q -b fix/np/story/part-2',
+    'unstaged': REPO + ' && printf "one\\nTWO\\nthree\\nfour\\nfive\\n" > a.txt',
+    'staged': REPO + ' && printf "one\\n" > a.txt && git add a.txt',
+    'staged+unstaged': REPO + ' && printf "x\\ny\\n" > b.txt && git add b.txt && printf "one\\ntwo\\n" > a.txt',
+    'one-deletion': REPO + ' && printf "one\\ntwo\\n" > a.txt',
+    'untracked-only': REPO + ' && echo new > untracked.txt',
+    'remote-scp': REPO + ' && git remote add origin git@github.com:Owner/Repo.git',
+    'remote-https': REPO + ' && git remote add origin https://github.com/Owner/Repo.git && git checkout -q -b feat/a#b',
+    'remote-http-port': REPO + ' && git remote add origin http://gitea.lan:3000/team/sub/repo',
+    'remote-ssh-url': REPO + ' && git remote add origin ssh://git@example.com:2222/o/r.git',
+    'remote-no-owner': REPO + ' && git remote add origin https://example.com/only',
+    'remote-file': REPO + ' && git remote add origin /srv/git/repo.git',
+    'remote-odd': REPO + ' && git remote add origin "https://example.com/o/r?x=1"',
+    'upstream-equal': REPO + ' && git clone -q --bare . ../up.git && git remote add origin ../up.git && git fetch -q origin && git branch -q --set-upstream-to=origin/main',
+    'upstream-ahead': REPO + ' && git clone -q --bare . ../up.git && git remote add origin ../up.git && git fetch -q origin && git branch -q --set-upstream-to=origin/main && git commit -q --allow-empty -m a && git commit -q --allow-empty -m b',
+    'upstream-diverged': REPO + ' && git clone -q --bare . ../up.git && git remote add origin ../up.git && git fetch -q origin && git branch -q --set-upstream-to=origin/main && git commit -q --allow-empty -m a && git commit -q --allow-empty -m b && git branch -q side origin/main && git checkout -q side && git commit -q --allow-empty -m c && git push -q origin side:main && git checkout -q main && git fetch -q origin',
+    'upstream-behind': REPO + ' && git clone -q --bare . ../up.git && git remote add origin ../up.git && git fetch -q origin && git branch -q --set-upstream-to=origin/main && git checkout -q -b side && git commit -q --allow-empty -m c && git push -q origin side:main && git checkout -q main && git fetch -q origin',
+    'detached': REPO + ' && git checkout -q --detach',
+    'subdirectory': REPO + ' && mkdir -p sub/deep && echo x > sub/deep/f && git add sub && git commit -q -m sub && echo y >> sub/deep/f',
+    'worktree': REPO + ' && git worktree add -q ../wt -b wt-branch && cd ../wt && echo more >> a.txt',
+    'filter-config': REPO + ' && git config filter.demo.clean cat && echo x >> a.txt',
+    'filter-in-branch-name': REPO + ' && git checkout -q -b wildcard-contains-filter && git config branch.wildcard-contains-filter.remote origin && echo x >> a.txt',
+    'filter-global-lfs': REPO + ' && git config --global filter.lfs.clean "git-lfs clean -- %f" && git config branch.main.description "include me" && echo x >> a.txt',
+    'empty-repo': 'git init -q -b main repo',
+}
+GIT_CWD = {'subdirectory': '__HOME__/repo/sub/deep', 'worktree': '__HOME__/wt'}
+
+
+def git_cases():
+    cases = []
+    branch_variants = [{}, {'rawValue': True}, {'metadata': {'fishStyle': 'true'}}, {'metadata': {'linkToRepo': 'true'}}, {'metadata': {'linkToGitHub': 'true'}},
+                       {'metadata': {'linkToRepo': 'false', 'linkToGitHub': 'true'}}, {'character': ''}, {'character': 'git:', 'metadata': {'hide': 'no-git'}},
+                       {'rawValue': True, 'metadata': {'linkToRepo': 'true', 'fishStyle': 'true', 'hide': 'no-git'}}]
+    ahead_variants = [{}, {'rawValue': True}, {'metadata': {'hide': ''}}, {'metadata': {'hide': 'no-git'}}, {'metadata': {'hide': 'no-upstream'}}, {'metadata': {'hide': 'no-git,no-upstream,zero'}},
+                      {'rawValue': True, 'metadata': {'hide': 'no-git'}}, {'metadata': {'symbolAhead': 'A', 'symbolBehind': '', 'hide': ''}}]
+    change_variants = [{}, {'metadata': {'hide': 'zero'}}, {'metadata': {'hide': 'no-git'}}, {'metadata': {'symbolInsertions': 'i', 'symbolDeletions': ''}}]
+    for name, setup in GIT_SETUPS.items():
+        payload = {'cwd': GIT_CWD.get(name, '__HOME__/repo')}
+        cases.append(case(f'git/{name}/branch', [[item('git-branch', id=f'b{index}', **variant) for index, variant in enumerate(branch_variants)]], payload=payload, setup=setup, width='250', settings={'defaultSeparator': '|'}))
+        cases.append(case(f'git/{name}/ahead-behind', [[item('git-ahead-behind', id=f'a{index}', **variant) for index, variant in enumerate(ahead_variants)]], payload=payload, setup=setup, width='250', settings={'defaultSeparator': '|'}))
+        cases.append(case(f'git/{name}/changes', [[item('git-changes', id=f'c{index}', **variant) for index, variant in enumerate(change_variants)]], payload=payload, setup=setup, width='250', settings={'defaultSeparator': '|'}))
+        cases.append(case(f'git/{name}/user-line', [[item('current-working-dir', metadata={'fishStyle': 'true'}), sep(), item('git-branch', metadata={'linkToRepo': 'true', 'hide': 'no-git'}), sep(character=' '),
+                                                    item('git-ahead-behind', metadata={'hide': 'no-git,no-upstream,zero'}), sep(character=' '), item('git-changes', metadata={'hide': 'no-git'})]], payload=payload, setup=setup, width='120'))
+    # The clock is pinned, but files get real modification times, so the fixtures are built at "now".
+    import time
+    for name in ('clean', 'staged+unstaged', 'upstream-diverged', 'remote-https', 'subdirectory', 'no-repo'):
+        line = [item('git-branch', metadata={'linkToRepo': 'true'}), sep(), item('git-ahead-behind', metadata={'hide': ''}), sep(), item('git-changes')]
+        cases.append({**case(f'git-cache/{name}', [line], payload={'cwd': GIT_CWD.get(name, '__HOME__/repo')}, setup=GIT_SETUPS[name], now_ms=int(time.time() * 1000) + 2000), 'shared_cache': True})
+    for width in ('14', '18', '22', '30', '60'):
+        glyph_line = [item('git-branch'), sep(character=' '), item('git-ahead-behind', metadata={'hide': ''}), flex(), item('git-changes'), flex(), text('end')]
+        cases.append(case(f'git/glyph-widths/{width}', [glyph_line], payload={'cwd': '__HOME__/repo'}, setup=GIT_SETUPS['upstream-diverged'], width=width))
+    cases.append(case('git/workspace-fallback', [[item('git-branch')]], payload={'cwd': ' ', 'workspace': {'current_dir': '', 'project_dir': '__HOME__/repo'}}, setup=REPO))
+    cases.append(case('git/missing-cwd-dir', [[item('git-branch'), sep(), item('git-changes')]], payload={'cwd': '__HOME__/does-not-exist'}, setup=REPO))
+    return cases
+
+
+def limits(session=None, session_reset_s=None, weekly=None, weekly_reset_s=None):
+    """A rate_limits payload; reset times are seconds from now."""
+    result = {}
+    if session is not None or session_reset_s is not None:
+        result['five_hour'] = {key: value for key, value in (('used_percentage', session), ('resets_at', NOW_MS // 1000 + session_reset_s if session_reset_s is not None else None)) if value is not None}
+    if weekly is not None or weekly_reset_s is not None:
+        result['seven_day'] = {key: value for key, value in (('used_percentage', weekly), ('resets_at', NOW_MS // 1000 + weekly_reset_s if weekly_reset_s is not None else None)) if value is not None}
+    return {'rate_limits': result}
+
+
+def iso(seconds_from_now, style='api'):
+    import datetime
+    moment = datetime.datetime.fromtimestamp(NOW_MS / 1000 + seconds_from_now, datetime.timezone.utc)
+    return moment.strftime('%Y-%m-%dT%H:%M:%S.632601+00:00') if style == 'api' else moment.strftime('%Y-%m-%dT%H:%M:%S.000Z')
+
+
+def response_at(seconds_ago, **extra):
+    """A transcript whose last response was logged `seconds_ago` before now."""
+    record = {'type': 'assistant', 'timestamp': iso(-seconds_ago, 'z'), 'message': {'id': 'm1', 'model': 'claude-fable-5-2', 'stop_reason': 'end_turn', 'usage': usage(10, 20, 30, 40)}, **extra}
+    return jsonl([{'type': 'user', 'timestamp': iso(-seconds_ago - 5, 'z'), 'message': {'content': 'hi'}}, record])
+
+
+def cache_file(age_s, **fields):
+    return {'.cache/ccstatusline/__USAGE_CACHE__': {'content': json.dumps(fields), 'age_s': age_s}}
+
+
+USER_USAGE_LINE = [item('session-usage', metadata={'display': 'slider-only'}), sep(character='-'), item('session-clock', rawValue=True), sep(),
+                   item('reset-timer', metadata={'display': 'slider-only', 'invert': 'false'}), flex(), item('weekly-usage', metadata={'display': 'slider-only'})]
+USAGE_LINES = {
+    'user': USER_USAGE_LINE,
+    'text': [item('session-usage'), sep(), item('weekly-usage', rawValue=True), sep(), item('reset-timer'), sep(), item('reset-timer', id='rc', metadata={'compact': 'true'}), sep(), item('session-clock')],
+    'bars': [item('session-usage', metadata={'display': 'progress'}), sep(), item('weekly-usage', metadata={'display': 'progress-short', 'invert': 'true'}), sep(), item('reset-timer', metadata={'display': 'line'}),
+             sep(), item('reset-timer', id='rs', metadata={'display': 'slider', 'invert': 'true'}), sep(), item('session-usage', id='su2', metadata={'display': 'slider'})],
+    'cursor': [item('session-usage', metadata={'display': 'progress', 'cursor': 'true'}), sep(), item('weekly-usage', metadata={'display': 'line', 'cursor': 'true', 'invert': 'true'}), sep(),
+               item('session-usage', id='s3', metadata={'display': 'slider-only', 'cursor': 'true'}), sep(), item('weekly-usage', id='w2', metadata={'cursor': 'true'})],
+    'hide': [item('session-usage', metadata={'hide': 'at-limit'}), sep(), item('reset-timer', metadata={'hide': 'under-limit'}), sep(), item('weekly-usage', metadata={'hide': 'no-data'}), sep(), item('reset-timer', id='r2', metadata={'hide': 'no-data'}), sep(), text('end')],
+    'clock-hide': [item('session-clock', metadata={'hide': 'zero'}), sep(), item('session-clock', id='c2'), sep(), text('end')],
+}
+USAGE_PAYLOADS = {
+    'full': limits(25, 9000, 11.4, 250_000),
+    'fractional': limits(33.333, 60, 99.96, 1),
+    'at-limit': limits(100, 3000, 100, 500),
+    'over': limits(140, 17_999, -3, 604_800),
+    'window-over': limits(88, -600, 50, -5),
+    'zero': limits(0, 18_000, 0, 604_800),
+    'no-resets': limits(25, None, 11, None),
+    'session-only': limits(42, 4000),
+    'weekly-only': limits(None, None, 7, 90_000),
+    'empty-object': {'rate_limits': {}},
+    'null': {'rate_limits': None},
+    'absent': {},
+    'null-fields': {'rate_limits': {'five_hour': {'used_percentage': None, 'resets_at': None}, 'seven_day': {}}},
+}
+USAGE_COSTS = {'none': {}, 'short': {'cost': {'total_duration_ms': 59_999}}, 'long': {'cost': {'total_duration_ms': 8_103_000}}, 'hour': {'cost': {'total_duration_ms': 7_200_000.5}}, 'null-cost': {'cost': None}}
+
+
+def usage_cases():
+    cases = []
+    for (line_name, line), (payload_name, payload) in itertools.product(USAGE_LINES.items(), USAGE_PAYLOADS.items()):
+        for cost_name, cost in (USAGE_COSTS.items() if line_name in ('user', 'clock-hide') and payload_name in ('full', 'absent') else [('long', USAGE_COSTS['long'])]):
+            cases.append(case(f'usage/payload/{line_name}/{payload_name}/{cost_name}', [line], payload={**payload, **cost}, width='150'))
+
+    fresh = dict(sessionUsage=40, sessionResetAt=iso(9000), weeklyUsage=30, weeklyResetAt=iso(250_000), extraUsageEnabled=True, extraUsageLimit=10000, extraUsageUsed=0, extraUsageCurrency='USD', weeklySonnetUsage=0, weeklyOpusUsage=0, fableUsage=20, fableResetAt=iso(250_000))
+    caches = {
+        'none': {},
+        'fresh': cache_file(30, **fresh),
+        'fresh-lower': cache_file(30, **{**fresh, 'sessionUsage': 5, 'weeklyUsage': 1}),
+        'fresh-new-window': cache_file(30, **{**fresh, 'sessionUsage': 2, 'sessionResetAt': iso(17_000), 'weeklyUsage': 0.5, 'weeklyResetAt': iso(600_000)}),
+        'fresh-no-resets': cache_file(30, sessionUsage=60, weeklyUsage=61),
+        'fresh-at-limit': cache_file(30, **{**fresh, 'sessionUsage': 100}),
+        'fresh-old-block': cache_file(30, **{**fresh, 'sessionUsage': 100, 'sessionResetAt': iso(-60)}),
+        'fresh-session-only': cache_file(30, sessionUsage=12, sessionResetAt=iso(9000)),
+        'fresh-nulls': cache_file(30, sessionUsage=None, weeklyUsage=None),
+        'older-than-response': cache_file(170, **fresh),
+        'almost-stale': cache_file(179, **fresh),
+        'stale': cache_file(181, **fresh),
+        'future': cache_file(-100, **fresh),
+        'error': cache_file(30, error='timeout'),
+        'garbage': {'.cache/ccstatusline/__USAGE_CACHE__': {'content': 'not json', 'age_s': 30}},
+        'bad-type': cache_file(30, **{**fresh, 'sessionUsage': '40'}),
+    }
+    transcripts = {'none': None, 'active': response_at(60), 'idle': response_at(600), 'idle-recent-boundary': response_at(180), 'idle-181': response_at(181),
+                   'idle-synthetic': response_at(60, message={'id': 's', 'model': '<synthetic>', 'usage': usage(1, 1, 1, 1)}), 'idle-api-error': response_at(60, isApiErrorMessage=True), 'no-responses': jsonl([{'type': 'user', 'timestamp': iso(-900, 'z'), 'message': {'content': 'hi'}}])}
+    for (cache_name, cache), (transcript_name, transcript) in itertools.product(caches.items(), transcripts.items()):
+        files = dict(cache)
+        payload = {**USAGE_PAYLOADS['full'], **USAGE_COSTS['long']}
+        if transcript is not None:
+            files['transcripts/t.jsonl'] = {'content': transcript}
+            payload['transcript_path'] = '__HOME__/transcripts/t.jsonl'
+        for line_name in ('user', 'text', 'hide', 'cursor'):
+            cases.append(case(f'usage/cache/{cache_name}/{transcript_name}/{line_name}', [USAGE_LINES[line_name]], payload=payload, files=files, width='150'))
+        for payload_name in ('absent', 'no-resets', 'at-limit', 'window-over', 'session-only'):
+            cases.append(case(f'usage/cache/{cache_name}/{transcript_name}/payload-{payload_name}', [USAGE_LINES['text'], USAGE_LINES['hide']], payload={**payload, **USAGE_PAYLOADS[payload_name]}, files=files, width='150'))
+
+    for width in ('12', '20', '45', '90'):
+        cursor_line = [item('session-usage', metadata={'display': 'slider-only', 'cursor': 'true'}), flex(), item('weekly-usage', metadata={'display': 'line', 'cursor': 'true'}), flex(), text('end')]
+        cases.append(case(f'usage/glyph-widths/{width}', [cursor_line], payload=USAGE_PAYLOADS['full'], width=width))
+    credentials = {'.claude/.credentials.json': {'claudeAiOauth': {'accessToken': 'fake-access-token', 'refreshToken': 'fake-refresh-token'}}}
+    import hashlib
+    hashes = {'refresh': hashlib.sha256(b'fake-refresh-token').hexdigest()[:16], 'access': hashlib.sha256(b'fake-access-token').hexdigest()[:16], 'other': '0123456789abcdef'}
+    idle_files = {'transcripts/t.jsonl': {'content': response_at(600)}}
+    idle_payload = {**USAGE_PAYLOADS['full'], 'transcript_path': '__HOME__/transcripts/t.jsonl'}
+    for hash_name, token_hash in hashes.items():
+        if hash_name == 'other':
+            continue  # the original would call the usage API; the Rust side is covered by a unit test
+        cases.append(case(f'usage/login/{hash_name}', [USAGE_LINES['text']], payload=idle_payload, files={**idle_files, **credentials, **cache_file(30, **fresh, tokenHash=token_hash)}, width='150'))
+    cases.append(case('usage/login/access-only', [USAGE_LINES['text']], payload=idle_payload, width='150',
+                      files={**idle_files, '.claude/.credentials.json': {'claudeAiOauth': {'accessToken': 'fake-access-token'}}, **cache_file(30, **fresh, tokenHash=hashes['access'])}))
+    cases.append(case('usage/login/no-oauth', [USAGE_LINES['text']], payload=idle_payload, files={**idle_files, '.claude/.credentials.json': {'other': 1}, **cache_file(30, **fresh, tokenHash='whatever')}, width='150'))
+    cases.append(case('usage/login/no-credentials-with-hash', [USAGE_LINES['text']], payload=idle_payload, files={**idle_files, **cache_file(30, **fresh, tokenHash='whatever')}, width='150'))
+    return cases
+
+
+def all_cases():
+    cases = layout_cases() + widget_cases() + transcript_cases() + effort_cases() + git_cases() + usage_cases()
+    names = [entry['name'] for entry in cases]
+    assert len(names) == len(set(names)), 'duplicate case names'
+    return cases
