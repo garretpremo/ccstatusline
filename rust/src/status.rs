@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 use crate::ansi::guard;
-use crate::json::{object, opt_object, opt_str, Object};
+use crate::json::{object, opt_object, opt_str, stringify, Object};
 use crate::unsupported::{unsupported, Fast};
 
 /// A validated status payload.
@@ -127,6 +127,16 @@ impl Status {
             guard(text, key)?;
         }
         Ok(text)
+    }
+
+    /// The payload as the original pipes it to a custom command: re-serialized
+    /// the way JavaScript would, with the terminal width added when known.
+    pub fn command_input(&self, terminal_width: Option<usize>) -> String {
+        let mut root = self.root.clone();
+        if let Some(width) = terminal_width {
+            root.insert("terminal_width".into(), Value::from(width));
+        }
+        stringify(&Value::Object(root))
     }
 
     /// A top-level string as it arrived, for uses that never print it.

@@ -17,7 +17,7 @@ It reads the same `~/.config/ccstatusline/settings.json`, so keep using
 
 ## What it renders itself
 
-Separators, flex separators and `custom-text`, plus `model`,
+Separators, flex separators, `custom-text` and `custom-command`, plus `model`,
 `claude-session-id`, `current-working-dir`, `free-memory`, `thinking-effort`,
 `git-branch`, `git-ahead-behind`, `git-changes`, `context-bar`,
 `tokens-input`, `tokens-output`, `tokens-cached`, `tokens-total`,
@@ -27,10 +27,14 @@ Separators, flex separators and `custom-text`, plus `model`,
 ## What it hands to the original
 
 Any other widget type, Powerline mode, gradients, number-format overrides,
-non-ASCII text in paths, branch names or labels, a detached `HEAD`, a
+non-ASCII text in paths, branch names, labels or command output, a detached `HEAD`, a
 repository whose own config defines filter drivers, a stale usage cache (the
 original refreshes it), settings older than version 4, and any command-line
 argument other than `--config <path>`.
+
+Custom commands run after every other widget has rendered, so a render that
+is handed over rarely runs one twice. Output only the original can measure
+still does: the command has run by the time that is known.
 
 ## Environment
 

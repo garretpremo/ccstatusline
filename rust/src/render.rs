@@ -2,11 +2,11 @@
 //! groups, flexible space and truncation, in the order the original applies
 //! them.
 
-use crate::ansi::{replace_spaces_for_output, strip_sgr, truncate, visible_text, visible_width};
-use crate::color::{apply, chalk_gray, chalk_reset, Dim, Style};
+use crate::ansi::{replace_spaces_for_output, restore_style_after_resets, sanitize, strip_sgr, truncate, visible_text, visible_width};
+use crate::color::{ansi_code, apply, chalk_gray, chalk_reset, Dim, Style};
 use crate::settings::{Item, Merge, PaddingSide, Settings};
 use crate::unsupported::Fast;
-use crate::widgets::{check_item, colors_only_its_runs, default_color, render, Context};
+use crate::widgets::{check_item, colors_only_its_runs, default_color, preserves_colors, render, Context};
 
 /// Columns kept free at the right edge for Claude Code's own padding.
 const RESERVED_COLUMNS: usize = 5;
@@ -140,7 +140,23 @@ fn separator_anchor(items: &[Item], contents: &[String], index: usize, settings:
     None
 }
 
-fn build_elements<'a>(items: &'a [Item], contents: &[String], settings: &Settings) -> Vec<Element<'a>> {
+/// A widget's text when it carries its own colors: cut to the item's width,
+/// stripped of those colors under a global foreground, and with the item's
+/// background, bold and dim put back after each reset the text makes.
+fn preserved_text(item: &Item, content: &str, settings: &Settings) -> Fast<String> {
+    let mut text = match item.max_width.filter(|max_width| *max_width > 0.0) {
+        Some(max_width) if visible_width(content)? as f64 > max_width => truncate(content, max_width, false)?,
+        _ => content.to_string(),
+    };
+    if settings.override_foreground.is_some() {
+        text = strip_sgr(&text);
+    }
+    let background =
+        settings.override_background.as_deref().or(item.background.as_deref()).map(|spec| ansi_code(spec, settings.level, true)).unwrap_or_default();
+    Ok(restore_style_after_resets(&text, &background, settings.global_bold || item.bold, item.dim == Dim::On))
+}
+
+fn build_elements<'a>(items: &'a [Item], contents: &[String], settings: &Settings) -> Fast<Vec<Element<'a>>> {
     let mut elements: Vec<Element<'a>> = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         if item.kind == "separator" {
@@ -181,15 +197,22 @@ fn build_elements<'a>(items: &'a [Item], contents: &[String], settings: &Setting
             continue;
         }
         let colors_own_runs = colors_only_its_runs(item);
+        let keeps_colors = preserves_colors(item);
         let style = Style {
-            foreground: Some(item.color.as_deref().unwrap_or_else(|| item_default_color(item))),
+            foreground: (!keeps_colors).then(|| item.color.as_deref().unwrap_or_else(|| item_default_color(item))),
             background: item.background.as_deref(),
             bold: item.bold,
             dim: item.dim,
             keep_colored_runs: colors_own_runs,
         };
         // A global foreground override owns the foreground: the widget's own runs lose their colors.
-        let text = if colors_own_runs && settings.override_foreground.is_some() { strip_sgr(&contents[index]) } else { contents[index].clone() };
+        let text = if keeps_colors {
+            preserved_text(item, &contents[index], settings)?
+        } else if colors_own_runs && settings.override_foreground.is_some() {
+            strip_sgr(&contents[index])
+        } else {
+            contents[index].clone()
+        };
         elements.push(Element {
             content: styled(&text, style, settings),
             kind: Kind::Widget,
@@ -197,7 +220,7 @@ fn build_elements<'a>(items: &'a [Item], contents: &[String], settings: &Setting
             merges_with_next: item.merge != Merge::No && !merge_ends_at_empty_widget(items, contents, index),
         });
     }
-    elements
+    Ok(elements)
 }
 
 /// Adds the default separator and padding around each element. A flex
@@ -291,7 +314,7 @@ fn join_with_flex(finished: &[Option<String>], width: Option<usize>, settings: &
 
 /// Renders one line of items from their already-rendered contents.
 fn render_line(items: &[Item], contents: &[String], settings: &Settings, width: Option<usize>) -> Fast<String> {
-    let mut elements = build_elements(items, contents, settings);
+    let mut elements = build_elements(items, contents, settings)?;
     if elements.is_empty() {
         return Ok(String::new());
     }
@@ -312,39 +335,39 @@ fn render_line(items: &[Item], contents: &[String], settings: &Settings, width: 
     }
     let line = join_with_flex(&finish_elements(&elements, settings), width, settings)?;
     match width {
-        Some(width) if visible_width(&line)? > width => truncate(&line, width, true),
+        Some(width) if visible_width(&line)? > width => truncate(&line, width as f64, true),
         _ => Ok(line),
     }
 }
 
 /// Renders every configured line into the text the status line prints.
-///
-/// `detected_width` is the terminal width, when there is a terminal.
-pub fn render_lines(context: &Context<'_>, detected_width: Option<usize>) -> Fast<String> {
+pub fn render_lines(context: &Context<'_>) -> Fast<String> {
     let settings = context.settings;
-    let width = detected_width.filter(|width| *width > 0).map(|width| width.saturating_sub(RESERVED_COLUMNS));
+    let width = context.terminal_width.filter(|width| *width > 0).map(|width| width.saturating_sub(RESERVED_COLUMNS));
+    settings.lines.iter().flatten().try_for_each(check_item)?;
     // Usage is the likeliest reason to decline (a stale shared cache), so settle
     // it before paying for git or a transcript scan the original would repeat.
     let needs_usage = settings.lines.iter().flatten().any(|item| matches!(item.kind.as_str(), "session-usage" | "weekly-usage" | "reset-timer"));
     if needs_usage {
-        settings.lines.iter().flatten().try_for_each(check_item)?;
         context.usage()?;
     }
-    let mut all_contents = Vec::with_capacity(settings.lines.len());
-    for items in &settings.lines {
-        let mut contents = Vec::with_capacity(items.len());
-        for item in items {
-            check_item(item)?;
-            contents.push(if item.is_separator_kind() {
-                String::new()
-            } else if settings.minimalist {
-                render(&Item { raw_value: true, ..item.clone() }, context)?.unwrap_or_default()
-            } else {
-                render(item, context)?.unwrap_or_default()
-            });
+    let mut all_contents: Vec<Vec<String>> = settings.lines.iter().map(|items| vec![String::new(); items.len()]).collect();
+    // Custom commands run last: were another widget to decline after one ran,
+    // the original would run it a second time.
+    for commands in [false, true] {
+        for (items, contents) in settings.lines.iter().zip(&mut all_contents) {
+            for (item, content) in items.iter().zip(contents) {
+                if item.is_separator_kind() || item.is_command() != commands {
+                    continue;
+                }
+                let text = if settings.minimalist { render(&Item { raw_value: true, ..item.clone() }, context)? } else { render(item, context)? };
+                // Only colors and safe links may reach the terminal.
+                *content = sanitize(&text.unwrap_or_default());
+            }
         }
-        apply_merge_target_hiding(items, &mut contents);
-        all_contents.push(contents);
+    }
+    for (items, contents) in settings.lines.iter().zip(&mut all_contents) {
+        apply_merge_target_hiding(items, contents);
     }
 
     let mut output = String::new();

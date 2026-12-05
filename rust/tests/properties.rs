@@ -2,7 +2,7 @@
 //! selective transcript parser and the reference one on generated input.
 
 use ccstatusline_rust::ansi::{strip_sgr, truncate, visible_text, visible_width};
-use ccstatusline_rust::jsnum::{parse_int, to_fixed};
+use ccstatusline_rust::jsnum::{number_to_string, parse_int, to_fixed};
 use ccstatusline_rust::transcript::record::parse;
 use ccstatusline_rust::transcript::reference::parse_reference;
 use ccstatusline_rust::transcript::{analyze, Options, Parser};
@@ -11,6 +11,18 @@ use serde_json::{json, Value};
 
 /// `Number.prototype.toFixed` results computed by Node, one `value<TAB>digits<TAB>expected` per line.
 const TO_FIXED_GOLDEN: &str = include_str!("data/to_fixed.tsv");
+
+#[test]
+fn number_to_string_matches_node_on_recorded_vectors() {
+    let mut checked = 0;
+    for line in include_str!("data/number_to_string.tsv").lines() {
+        let (bits, expected) = line.split_once('\t').unwrap();
+        let value = f64::from_bits(u64::from_str_radix(bits, 16).unwrap());
+        assert_eq!(number_to_string(value), expected, "String({value:e})");
+        checked += 1;
+    }
+    assert!(checked > 6000);
+}
 
 #[test]
 fn to_fixed_matches_node_on_recorded_vectors() {
@@ -118,12 +130,12 @@ fn transcript_line() -> impl Strategy<Value = String> {
 proptest! {
     #[test]
     fn truncation_never_exceeds_the_width(text in styled_text(), width in 0usize..40) {
-        let cut = truncate(&text, width, true).unwrap();
+        let cut = truncate(&text, width as f64, true).unwrap();
         prop_assert!(visible_width(&cut).unwrap() <= width);
         if visible_width(&text).unwrap() <= width && width > 0 {
             prop_assert_eq!(&cut, &text);
         }
-        let plain_cut = truncate(&text, width, false).unwrap();
+        let plain_cut = truncate(&text, width as f64, false).unwrap();
         prop_assert!(visible_text(&text).starts_with(&visible_text(&plain_cut)));
     }
 

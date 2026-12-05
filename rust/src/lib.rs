@@ -12,11 +12,13 @@
 pub mod ansi;
 pub mod claude;
 pub mod color;
+pub mod command;
 pub mod delegate;
 pub mod env;
 pub mod git;
 pub mod jsnum;
 pub mod json;
+pub mod jstext;
 pub mod render;
 pub mod settings;
 pub mod status;
@@ -56,6 +58,6 @@ pub fn render(arguments: &[String], input: &str, env: &Env) -> Fast<String> {
     let session_id = status.session_id().ok().flatten();
     let width = termwidth::terminal_width(env, session_id, settings.width_cache_ttl_seconds)?;
     let shared = widgets::Shared::default();
-    let context = widgets::Context { status: &status, settings: &settings, env, shared: &shared };
-    render::render_lines(&context, width)
+    let context = widgets::Context { status: &status, settings: &settings, env, shared: &shared, terminal_width: width };
+    render::render_lines(&context)
 }

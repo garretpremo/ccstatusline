@@ -3,6 +3,7 @@
 
 use serde_json::{Map, Value};
 
+use crate::jsnum::number_to_string;
 use crate::unsupported::{unsupported, Fast};
 
 /// A JSON object.
@@ -62,10 +63,75 @@ pub fn opt_object<'a>(object: &'a Object, key: &str, nullable: bool) -> Fast<Opt
     }
 }
 
+/// A key JavaScript treats as an array index, which it lists before every
+/// other key and in numeric order.
+fn array_index(key: &str) -> Option<u32> {
+    let canonical = key == "0" || (!key.starts_with('0') && !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_digit()));
+    key.parse().ok().filter(|index| canonical && *index < u32::MAX)
+}
+
+fn write_json(value: &Value, output: &mut String) {
+    match value {
+        Value::Number(number) => match number.as_f64() {
+            Some(number) if number.is_finite() => output.push_str(&number_to_string(number)),
+            _ => output.push_str("null"),
+        },
+        Value::Array(items) => {
+            output.push('[');
+            for (position, item) in items.iter().enumerate() {
+                if position > 0 {
+                    output.push(',');
+                }
+                write_json(item, output);
+            }
+            output.push(']');
+        }
+        Value::Object(entries) => {
+            let mut indexed: Vec<(u32, &String, &Value)> = entries.iter().filter_map(|(key, value)| Some((array_index(key)?, key, value))).collect();
+            indexed.sort_by_key(|entry| entry.0);
+            let named = entries.iter().filter(|(key, _)| array_index(key).is_none());
+            output.push('{');
+            for (position, (key, value)) in indexed.into_iter().map(|(_, key, value)| (key, value)).chain(named).enumerate() {
+                if position > 0 {
+                    output.push(',');
+                }
+                output.push_str(&Value::from(key.as_str()).to_string());
+                output.push(':');
+                write_json(value, output);
+            }
+            output.push('}');
+        }
+        other => output.push_str(&other.to_string()),
+    }
+}
+
+/// `JSON.stringify(value)` for a value `JSON.parse` produced: numbers as
+/// JavaScript prints them, and keys in JavaScript's property order.
+///
+/// ```
+/// use ccstatusline_rust::json::stringify;
+/// let value = serde_json::from_str(r#"{"b":1.0,"10":2,"a":1e21,"9":[-0.0]}"#).unwrap();
+/// assert_eq!(stringify(&value), r#"{"9":[0],"10":2,"b":1,"a":1e+21}"#);
+/// ```
+pub fn stringify(value: &Value) -> String {
+    let mut output = String::new();
+    write_json(value, &mut output);
+    output
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn stringify_follows_javascript() {
+        let value =
+            serde_json::from_str(r#"{"z":"x","01":1,"4294967295":2,"4294967294":3,"0":null,"z":true,"n":[1e-7,123456789012345678901234567890,0.000001]}"#)
+                .unwrap();
+        assert_eq!(stringify(&value), r#"{"0":null,"4294967294":3,"z":true,"01":1,"4294967295":2,"n":[1e-7,1.2345678901234568e+29,0.000001]}"#);
+        assert_eq!(stringify(&json!("a\"b\\\x01\n\u{e9}\u{2028}\x7f")), "\"a\\\"b\\\\\\u0001\\n\u{e9}\u{2028}\x7f\"");
+    }
 
     #[test]
     fn typed_reads_accept_absent_and_decline_wrong_types() {

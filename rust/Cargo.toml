@@ -21,9 +21,10 @@ reference-scan = []
 [dependencies]
 serde = "1"
 # float_roundtrip: parse every number to the same double JavaScript does.
-serde_json = { version = "1", features = ["float_roundtrip"] }
+# preserve_order: keep object keys in the order JavaScript would.
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 memchr = "2"
-rustix = { version = "1", features = ["termios", "fs"] }
+rustix = { version = "1", features = ["termios", "fs", "process"] }
 sha2 = "0.10"
 
 [dev-dependencies]

@@ -49,6 +49,14 @@ pub struct Item {
     pub merge: Merge,
     /// Per-widget options.
     pub metadata: BTreeMap<String, String>,
+    /// Shell command of a `custom-command` item.
+    pub command_path: Option<String>,
+    /// Columns a `custom-command` item's output is cut to.
+    pub max_width: Option<f64>,
+    /// A `custom-command` item keeps the colors its command prints.
+    pub preserve_colors: bool,
+    /// Milliseconds a `custom-command` item's command may run.
+    pub timeout: Option<f64>,
 }
 
 impl Item {
@@ -65,6 +73,11 @@ impl Item {
     /// Whether a hide state is enabled: `metadata.hide` lists the enabled keys.
     pub fn hides(&self, key: &str) -> bool {
         self.meta("hide").is_some_and(|list| list.split(',').any(|entry| entry.trim() == key))
+    }
+
+    /// Whether this is a `custom-command` item.
+    pub fn is_command(&self) -> bool {
+        self.kind == COMMAND_KIND
     }
 
     /// Whether this is a `separator` or `flex-separator`.
@@ -112,9 +125,14 @@ pub struct Settings {
     pub width_cache_ttl_seconds: f64,
     /// Every widget renders its raw value.
     pub minimalist: bool,
+    /// Seconds a custom command's result is reused.
+    pub command_cache_ttl_seconds: f64,
 }
 
-const UNPORTED_ITEM_KEYS: &[&str] = &["numberFormat", "customSymbol", "commandPath", "maxWidth", "preserveColors", "timeout"];
+const UNPORTED_ITEM_KEYS: &[&str] = &["numberFormat", "customSymbol"];
+/// Options this port reads on a `custom-command` item only.
+const COMMAND_ITEM_KEYS: &[&str] = &["commandPath", "maxWidth", "preserveColors", "timeout"];
+const COMMAND_KIND: &str = "custom-command";
 
 fn guarded(text: Option<&str>, what: &str) -> Fast<Option<String>> {
     text.map(|text| guard(text, what).map(|()| text.to_string())).transpose()
@@ -136,7 +154,8 @@ fn parse_item(value: &Value) -> Fast<Item> {
     let Some(kind) = opt_str(object, "type")? else {
         return unsupported("widget item without a type");
     };
-    if let Some(key) = UNPORTED_ITEM_KEYS.iter().find(|key| object.contains_key(**key)) {
+    let unported = UNPORTED_ITEM_KEYS.iter().chain(COMMAND_ITEM_KEYS.iter().filter(|_| kind != COMMAND_KIND));
+    if let Some(key) = unported.into_iter().find(|key| object.contains_key(**key)) {
         return unsupported(format!("item option {key}"));
     }
     opt_bool(object, "excludeFromAutoAlign")?;
@@ -173,6 +192,10 @@ fn parse_item(value: &Value) -> Fast<Item> {
         custom_text: guarded(opt_str(object, "customText")?, "custom text")?,
         merge,
         metadata,
+        command_path: opt_str(object, "commandPath")?.map(str::to_string),
+        max_width: opt_number(object, "maxWidth", f64::MIN, f64::MAX)?,
+        preserve_colors: opt_bool(object, "preserveColors")?.unwrap_or(false),
+        timeout: opt_number(object, "timeout", f64::MIN, f64::MAX)?,
     })
 }
 
@@ -284,7 +307,6 @@ pub fn parse(text: &str) -> Fast<Settings> {
     if root.contains_key("numberFormat") {
         return unsupported("global numberFormat");
     }
-    opt_number(root, "customCommandCacheTtlSeconds", 0.0, 60.0)?;
     check_powerline(root)?;
     check_update_message(root)?;
     check_installation(root)?;
@@ -301,6 +323,7 @@ pub fn parse(text: &str) -> Fast<Settings> {
         git_cache_ttl_seconds: opt_number(root, "gitCacheTtlSeconds", 0.0, 60.0)?.unwrap_or(5.0),
         width_cache_ttl_seconds: opt_number(root, "terminalWidthCacheTtlSeconds", 0.0, 300.0)?.unwrap_or(5.0),
         minimalist: opt_bool(root, "minimalistMode")?.unwrap_or(false),
+        command_cache_ttl_seconds: opt_number(root, "customCommandCacheTtlSeconds", 0.0, 60.0)?.unwrap_or(0.0),
     })
 }
 

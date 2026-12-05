@@ -64,6 +64,59 @@ fn round_up(truncated: &str, digits: usize) -> String {
     text
 }
 
+/// `String(value)`: the shortest digits that read back as the same number,
+/// written out in full between 1e-7 and 1e21 and with an exponent beyond.
+///
+/// ```
+/// use ccstatusline_rust::jsnum::number_to_string;
+/// assert_eq!(number_to_string(1000.0), "1000");
+/// assert_eq!(number_to_string(0.1), "0.1");
+/// assert_eq!(number_to_string(1e21), "1e+21");
+/// assert_eq!(number_to_string(-1.5e-7), "-1.5e-7");
+/// ```
+pub fn number_to_string(value: f64) -> String {
+    if value == 0.0 {
+        return "0".into();
+    }
+    if !value.is_finite() {
+        return to_fixed(value, 0);
+    }
+    let scientific = format!("{:e}", value.abs());
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let mut digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    // Exactly halfway between two shortest candidates, JavaScript takes the
+    // even one where Rust rounds up. Only numbers of 15 digits or more can tie.
+    let last = digits.as_bytes()[digits.len() - 1];
+    if digits.len() >= 15 && last % 2 == 1 {
+        let even = format!("{}{}", &digits[..digits.len() - 1], char::from(last - 1));
+        let exact: String = format!("{:.800e}", value.abs()).chars().take_while(|character| *character != 'e').filter(char::is_ascii_digit).collect();
+        if exact.strip_prefix(&even).is_some_and(|rest| rest.starts_with('5') && rest[1..].bytes().all(|digit| digit == b'0')) {
+            digits = even;
+        }
+    }
+    let count = i32::try_from(digits.len()).unwrap_or(i32::MAX);
+    let point = exponent.parse::<i32>().unwrap_or(0) + 1;
+    let zeros = |count: i32| "0".repeat(usize::try_from(count).unwrap_or(0));
+    let text = if (count..=21).contains(&point) {
+        format!("{digits}{}", zeros(point - count))
+    } else if (1..=21).contains(&point) {
+        let (whole, fraction) = digits.split_at(usize::try_from(point).unwrap_or(0));
+        format!("{whole}.{fraction}")
+    } else if (-5..=0).contains(&point) {
+        format!("0.{}{digits}", zeros(-point))
+    } else {
+        let sign = if point < 1 { '-' } else { '+' };
+        let (first, rest) = digits.split_at(1);
+        let separator = if rest.is_empty() { "" } else { "." };
+        format!("{first}{separator}{rest}e{sign}{}", (point - 1).abs())
+    };
+    if value < 0.0 {
+        format!("-{text}")
+    } else {
+        text
+    }
+}
+
 /// `Number.parseInt(text, 10)`: leading whitespace, an optional sign, then as
 /// many digits as there are. `None` stands for `NaN`.
 ///

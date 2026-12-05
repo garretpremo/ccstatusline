@@ -3,6 +3,7 @@
 //! option only the original implements.
 
 mod basic;
+mod command;
 mod compaction;
 mod context_bar;
 mod cwd;
@@ -28,6 +29,8 @@ pub struct Shared {
     /// Git queries already made.
     pub git: crate::git::Git,
     usage: OnceCell<Fast<Option<crate::usage::Usage>>>,
+    /// Custom command results already obtained.
+    pub commands: crate::command::Memory,
 }
 
 /// What a widget can read while rendering.
@@ -41,6 +44,8 @@ pub struct Context<'a> {
     pub env: &'a Env,
     /// Results shared between widgets.
     pub shared: &'a Shared,
+    /// The terminal's width in columns, when there is a terminal.
+    pub terminal_width: Option<usize>,
 }
 
 impl<'a> Context<'a> {
@@ -101,7 +106,7 @@ pub fn labeled(item: &Item, default_label: &str, value: &str) -> String {
 /// A widget's default color; `None` for a type this port does not render.
 pub fn default_color(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "custom-text" | "tokens-output" => "white",
+        "custom-text" | "custom-command" | "tokens-output" => "white",
         "model" | "claude-session-id" | "free-memory" | "tokens-cached" | "tokens-total" | "git-ahead-behind" => "cyan",
         "current-working-dir" | "tokens-input" | "context-bar" => "blue",
         "compaction-counter" | "git-changes" | "session-clock" => "yellow",
@@ -131,11 +136,18 @@ pub fn colors_only_its_runs(item: &Item) -> bool {
     item.kind == "thinking-effort" && item.flag("levelColors")
 }
 
+/// Whether the widget's text carries its own colors, which the renderer then
+/// leaves the foreground to.
+pub fn preserves_colors(item: &Item) -> bool {
+    item.is_command() && item.preserve_colors
+}
+
 /// Renders one widget to its text, before colors and padding. `None` means
 /// the widget shows nothing.
 pub fn render(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
     match item.kind.as_str() {
         "custom-text" => Ok(Some(item.custom_text.clone().unwrap_or_default())),
+        "custom-command" => command::render(item, context),
         "model" => basic::model(item, context),
         "claude-session-id" => basic::session_id(item, context),
         "current-working-dir" => cwd::render(item, context),
@@ -164,7 +176,7 @@ pub(crate) mod testing {
         let settings = crate::settings::parse(&format!(r#"{{"version":4,"lines":[[{item_json}]]}}"#))?;
         let status = Status::parse(payload)?;
         let shared = Shared::default();
-        let context = Context { status: &status, settings: &settings, env, shared: &shared };
+        let context = Context { status: &status, settings: &settings, env, shared: &shared, terminal_width: Some(120) };
         check_item(&settings.lines[0][0])?;
         render(&settings.lines[0][0], &context)
     }
@@ -193,7 +205,7 @@ mod tests {
         let separator = Item { kind: "flex-separator".into(), ..Item::default() };
         assert!(check_item(&separator).is_ok());
         let (status, settings, shared) = (Status::parse("{}").unwrap(), crate::settings::parse(r#"{"version":4,"lines":[[]]}"#).unwrap(), Shared::default());
-        let context = Context { status: &status, settings: &settings, env: &env(), shared: &shared };
+        let context = Context { status: &status, settings: &settings, env: &env(), shared: &shared, terminal_width: None };
         assert!(render(&separator, &context).is_err());
         assert!(!colors_only_its_runs(&separator));
         assert!(context.transcript().is_none());

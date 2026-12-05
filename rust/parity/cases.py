@@ -468,8 +468,115 @@ def usage_cases():
     return cases
 
 
+def command(command_path, **options):
+    return item('custom-command', commandPath=command_path, **options)
+
+
+COUNTER = 'echo x >> "$HOME/count"; wc -l < "$HOME/count"'
+SHOW_CACHE = 'cat "$HOME"/.cache/ccstatusline/custom-command-cache/*.json'
+
+
+def command_cases():
+    cases = []
+    # What reaches the command's standard input: every JSON shape JavaScript re-serializes differently.
+    ascii_payload = rb'{"session_id":"sess-1","b":1.0,"10":2,"a":1e21,"9":[-0.0,1e-7,0.000001,123456789012345678901234567890,922100663614506.25,5e-324,-12.50],"dup":1,"s":"q\"b\\s\u0001\n\t/","dup":{"x":null,"t":true},"nested":{"2":"b","1":"a","k":[],"4294967295":0,"01":1}}'
+    wide_payload = ascii_payload[:-1] + rb',"terminal_width":"mine","u":"\u00e9\ud83d\ude00"}'
+    cases.append({**case('command/input/cat', [[command('cat')]], width='400'), 'payload': ascii_payload})
+    cases.append({**case('command/input/hash', [[command('sha256sum | cut -c1-16'), sep(), command('wc -c', id='b')]]), 'payload': wide_payload})
+    cases.append({**no_terminal('command/input/no-terminal', [[command('cat')]]), 'payload': ascii_payload})
+    cases.append(case('command/input/unread', [[command('echo ok')]], payload={'filler': 'x' * 300_000}))
+    cases.append(case('command/input/jq', [[command("jq -r '.context_window.total_input_tokens'")]], payload={'context_window': {'total_input_tokens': 250400000}}))
+
+    endings = {
+        'exit-3': 'echo out; exit 3', 'term': 'kill -TERM $$', 'kill': 'kill -KILL $$', 'usr1': 'kill -USR1 $$', 'real-time': 'kill -40 $$', 'not-found': 'no-such-command-xyz',
+        'empty': 'true', 'spaces': r"printf '  \n\t '", 'stderr-only': 'echo oops >&2', 'trim': r"printf '\n  two  words \n\n'", 'two-lines': r"printf 'a\nb\n'",
+        'controls': r"printf 'a\tb\rc\177d\001e'", 'too-much': r'head -c 2000000 /dev/zero | tr "\0" a', 'long': r'head -c 20000 /dev/zero | tr "\0" a',
+        'exact-limit': r'head -c 1048576 /dev/zero | tr "\0" a', 'nested-kill': 'sh -c "kill -9 \\$\\$"',
+    }
+    for name, shell in endings.items():
+        cases.append(case(f'command/ending/{name}', [[command(shell), sep(), command(shell, id='b', color='red', bold=True, maxWidth=12), sep(),
+                                                      command(shell, id='c', preserveColors=True, backgroundColor='bgBlue')], [text('next line')]]))
+
+    deadlines = {
+        'sleep': ('sleep 3', 300), 'partial': ('echo partial; sleep 3', 300), 'closed-output': ('exec >&-; sleep 3', 300), 'background-ok': ('echo first; sleep 3 & exit 0', 500),
+        'background-fail': ('sleep 3 & exit 5', 500), 'no-limit': ('sleep 0.3; echo done', 0), 'negative': ('sleep 0.2; echo done', -5), 'fraction': ('sleep 3', 250.5),
+        'clamped': ('sleep 3', 3e9), 'sub-millisecond': ('sleep 3', 0.5), 'unsafe': ('sleep 3', 1e16), 'largest': ('sleep 3', 9007199254739991), 'default': ('sleep 3', None), 'quick': ('echo quick', 5000),
+    }
+    for name, (shell, timeout) in deadlines.items():
+        options = {} if timeout is None else {'timeout': timeout}
+        cases.append(case(f'command/deadline/{name}', [[text('<'), command(shell, **options), text('>')]]))
+
+    outputs = {
+        'sgr': r"printf '\033[31mred\033[0m plain \033[1;44mboldbg\033[m end'",
+        'link': r"printf '\033]8;;https://example.com/x\033\\link text\033]8;;\033\\ after'",
+        'link-bel': r"printf '\033]8;;https://example.com\007bel link\033]8;;\007 after'",
+        'link-unsafe': r"printf '\033]8;;https://example.com/a b\007spaced\033]8;;\007 after'",
+        'link-params': r"printf '\033]8;id=a:b;https://example.com\033\\with id\033]8;;\033\\ \033]8;bad param;https://example.com\033\\bad\033]8;;\033\\'",
+        'other-escapes': r"printf 'a\033[2Jb\033]0;title\007c\033(Bd\033Pq\033\\e\0337f\033#8g\033^pm\033\\h\033_apc\007i\033'",
+        'c1': r"printf 'a\302\23331mred\302\2330m b\302\2350;t\302\234c\302\2358;;https://example.com\302\234link\302\2358;;\302\234 \302\220dcs\302\234d'",
+        'unterminated': r"printf 'ab\033[38;5;1'",
+        'unterminated-osc': r"printf 'ab\033]8;;https://example.com'",
+        'resets': r"printf 'a\033[0mb\033[22mc\033[49md\033[38;5;196me\033[48;2;1;2;3mf\033[38:5:196;0mg\033[1mh\033[0;1;41mi\033[;2mj\033[38;2mk'",
+        'only-codes': r"printf '\033[31m\033[0m'",
+        'parens': r"printf '\033[32mok\033[0m (note) (\033[31mred\033[0m)'",
+    }
+    variants = [({'colorLevel': level}, f'level{level}') for level in (0, 1, 2, 3)] + [
+        ({'overrideForegroundColor': 'green'}, 'override-fg'), ({'overrideBackgroundColor': 'bgMagenta'}, 'override-bg'), ({'globalBold': True}, 'global-bold'),
+        ({'defaultPadding': ' ', 'defaultSeparator': '|', 'inheritSeparatorColors': True}, 'padding'), ({'minimalistMode': True}, 'minimalist')]
+    for name, shell in outputs.items():
+        line = [command(shell, id='plain'), sep(), command(shell, id='keep', preserveColors=True), sep(),
+                command(shell, id='styled', preserveColors=True, backgroundColor='bgBlue', bold=True, dim=True, color='yellow'), sep(),
+                command(shell, id='parens', preserveColors=True, dim='parens', backgroundColor='hex:102030'), sep(),
+                command(shell, id='cut', maxWidth=4), sep(), command(shell, id='cut-keep', maxWidth=4, preserveColors=True), sep(),
+                command(shell, id='cut-fraction', maxWidth=2.5, preserveColors=True, backgroundColor='bgRed'), sep(), command(shell, id='cut-plain-color', maxWidth=7, color='cyan', bold=True),
+                text('|tail')]
+        for settings, tag in variants:
+            cases.append(case(f'command/output/{name}/{tag}', [line], settings=settings, width='400'))
+        for width in ('12', '30', '60'):
+            cases.append(case(f'command/output/{name}/width{width}', [[command(shell, id='keep', preserveColors=True), flex(), command(shell, id='plain')]], width=width))
+
+    cases.append(case('command/options/absent', [[text('<'), item('custom-command'), command('', id='b'), text('>')]]))
+    cases.append(case('command/options/width-zero-negative', [[command('echo abcdefgh', maxWidth=0), sep(), command('echo abcdefgh', id='b', maxWidth=-3), sep(), command('echo abcdefgh', id='c', maxWidth=3),
+                                                               sep(), command('echo abcdefgh', id='d', maxWidth=1), sep(), command('echo abcdefgh', id='e', maxWidth=8), sep(), command('echo abcdefgh', id='f', maxWidth=7.9)]]))
+    cases.append(case('command/options/merge-hidden', [[text('icon', merge=True, metadata={'hide': 'merge-target-hidden'}), command('true'), sep(), text('z')],
+                                                       [text('icon', merge='no-padding'), command('echo shown'), sep(), text('z')]], settings={'defaultPadding': ' '}))
+    cases.append(case('command/options/environment', [[command('echo "$HOME" | wc -c; pwd | wc -c; echo "$CCSTATUSLINE_WIDTH"; ps -o sid= -p $$ | tr -d " " | grep -c "^$$\\$"; test -t 0; echo $?')]]))
+    cases.append(case('command/options/all-lines', [[command('echo one')], [command('echo two', id='b'), flex(), item('model')], [command('exit 9', id='c')]], payload={'model': 'opus'}))
+
+    ttl = {'customCommandCacheTtlSeconds': 60}
+    counters = [command(COUNTER), sep(), command(COUNTER, id='b'), sep(), command(COUNTER, id='c', timeout=2000), sep(), command(COUNTER + ' ', id='d')]
+    cases.append(case('command/cache/off', [counters]))
+    cases.append(case('command/cache/memory', [counters], settings=ttl))
+    cases.append(case('command/cache/fraction-ttl', [counters], settings={'customCommandCacheTtlSeconds': 0.5}))
+    cases.append(case('command/cache/file', [[command('echo hi'), sep(), command('exit 4', id='b'), sep(), command(r"printf '\033[31mq\"\\\\\n\033[0m'", id='c', timeout=1500.5), sep(), command(SHOW_CACHE, id='d')]],
+                      settings=ttl, width='2000'))
+    cases.append(case('command/cache/no-session', [[command(COUNTER), sep(), command(COUNTER, id='b'), sep(), command('ls "$HOME/.cache/ccstatusline/custom-command-cache" 2>/dev/null | wc -l', id='c')]],
+                      settings=ttl, payload={'session_id': ''}))
+    key = r'echo fresh\u00001000\u0000sess-1\u000080'
+    seeded = f'''mkdir -p .cache/ccstatusline/custom-command-cache
+cat > ".cache/ccstatusline/custom-command-cache/cmd-$(printf %s "$PWD" | sha256sum | cut -c1-16).json" <<EOF
+{{"version":1,"cwd":"$PWD","extra":true,"entries":{{
+"old":{{"result":{{"status":"ok","stdout":"old"}},"createdAt":{NOW_MS - 60001}}},
+"edge":{{"createdAt":{NOW_MS - 60000}.0,"result":{{"stdout":"edge","status":"ok","more":[1.50]}},"note":"kept"}},
+"future":{{"result":{{"status":"ok","stdout":"future"}},"createdAt":{NOW_MS + 1}}},
+"{key}":{{"result":{{"status":"ok","stdout":"from cache"}},"createdAt":{NOW_MS - 59000}}},
+"no-result":{{"createdAt":{NOW_MS}}},"bad-status":{{"result":{{"status":"other","stdout":"x"}},"createdAt":{NOW_MS}}},"text-time":{{"result":{{"status":"ok","stdout":"x"}},"createdAt":"{NOW_MS}"}},
+"failed":{{"result":{{"status":"failed","marker":"[Exit: 1]"}},"createdAt":{NOW_MS - 5}}},"failed-bad":{{"result":{{"status":"failed","stdout":"x"}},"createdAt":{NOW_MS}}},
+"7":{{"result":{{"status":"ok","stdout":"seven"}},"createdAt":{NOW_MS - 1}}},"not-an-object":5,"null":null
+}}}}
+EOF'''
+    cases.append(case('command/cache/seeded', [[command('echo fresh'), sep(), command('echo new', id='b'), sep(), command(SHOW_CACHE, id='c')]], settings=ttl, setup=seeded, width='3000'))
+    cases.append(case('command/cache/seeded-expired-for-ttl', [[command('echo fresh'), sep(), command(SHOW_CACHE, id='c')]], settings={'customCommandCacheTtlSeconds': 58}, setup=seeded, width='3000'))
+    foreign = seeded.replace('"cwd":"$PWD"', '"cwd":"/elsewhere"')
+    cases.append(case('command/cache/foreign-cwd', [[command('echo fresh'), sep(), command(SHOW_CACHE, id='c')]], settings=ttl, setup=foreign, width='3000'))
+    cases.append(case('command/cache/wrong-version', [[command('echo fresh'), sep(), command(SHOW_CACHE, id='c')]], settings=ttl, setup=seeded.replace('"version":1', '"version":2'), width='3000'))
+    cases.append({**case('command-cache/shared', [[command('date +%s%N')]], settings=ttl), 'shared_cache': True})
+    cases.append({**case('command-cache/shared-failure', [[command('date +%s%N; exit 3'), sep(), command('date +%s%N', id='b', timeout=4000)]], settings=ttl), 'shared_cache': True})
+    return cases
+
+
 def all_cases():
-    cases = layout_cases() + widget_cases() + transcript_cases() + effort_cases() + git_cases() + usage_cases()
+    cases = layout_cases() + widget_cases() + transcript_cases() + effort_cases() + git_cases() + usage_cases() + command_cases()
     names = [entry['name'] for entry in cases]
     assert len(names) == len(set(names)), 'duplicate case names'
     return cases
