@@ -30,6 +30,7 @@ pub struct Git {
     repository: OnceCell<Option<Repository>>,
     cached: OnceCell<HashMap<String, Entry>>,
     computed: RefCell<Vec<(String, Entry)>>,
+    inside_jj: OnceCell<bool>,
 }
 
 /// The directory git runs in: the first non-blank of the payload's `cwd`,
@@ -88,6 +89,18 @@ impl Git {
     }
 }
 
+impl Git {
+    /// Whether `jj root` finds a Jujutsu workspace from the session's directory.
+    pub fn is_inside_jj(&self, status: &Status) -> bool {
+        *self.inside_jj.get_or_init(|| {
+            // Its own colors would override the widget's.
+            let mut jj = Command::new("jj");
+            jj.args(["--color=never", "root"]);
+            run_bounded(jj, resolve_cwd(status)).is_some_and(|(code, bytes)| code == 0 && !crate::jstext::trim_end(&String::from_utf8_lossy(&bytes)).is_empty())
+        })
+    }
+}
+
 impl Drop for Git {
     fn drop(&mut self) {
         let computed = self.computed.borrow();
@@ -101,11 +114,18 @@ impl Drop for Git {
 /// `None` when it cannot be started, is killed by a signal or runs too long.
 fn run_git(arguments: &[&str], cwd: Option<&str>) -> Option<(i32, Vec<u8>)> {
     let mut git = Command::new("git");
-    git.args(HARDENING_ARGS).args(arguments).env("GIT_OPTIONAL_LOCKS", "0").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    git.args(HARDENING_ARGS).args(arguments).env("GIT_OPTIONAL_LOCKS", "0");
+    run_bounded(git, cwd)
+}
+
+/// Runs a program in `cwd` and returns its exit code and output; `None` when
+/// it cannot be started, is killed by a signal or runs too long.
+fn run_bounded(mut program: Command, cwd: Option<&str>) -> Option<(i32, Vec<u8>)> {
+    program.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     if let Some(cwd) = cwd {
-        git.current_dir(cwd);
+        program.current_dir(cwd);
     }
-    let mut child = git.spawn().ok()?;
+    let mut child = program.spawn().ok()?;
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {

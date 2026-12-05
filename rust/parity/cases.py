@@ -2,6 +2,7 @@
 state both implementations render against. Cases are generated as small
 matrices so every option is exercised alone and in combination."""
 import itertools
+import os
 import json
 
 NOW_MS = 1_796_240_000_000  # 2026-12-02T19:33:20Z
@@ -350,6 +351,18 @@ def git_cases():
     for width in ('14', '18', '22', '30', '60'):
         glyph_line = [item('git-branch'), sep(character=' '), item('git-ahead-behind', metadata={'hide': ''}), flex(), item('git-changes'), flex(), text('end')]
         cases.append(case(f'git/glyph-widths/{width}', [glyph_line], payload={'cwd': '__HOME__/repo'}, setup=GIT_SETUPS['upstream-diverged'], width=width))
+    fake_jj = ' && mkdir -p ../bin && printf "#!/bin/sh\necho /somewhere\n" > ../bin/jj && chmod +x ../bin/jj'
+    detached = GIT_SETUPS['detached'] + ' && git remote add origin https://example.com/o/r.git'
+    jj_path = {'PATH': '__HOME__/bin:' + os.environ['PATH']}
+    detached_line = [item('git-branch'), sep(), item('git-branch', id='fish', rawValue=True, metadata={'fishStyle': 'true'}), sep(), item('git-branch', id='link', metadata={'linkToRepo': 'true'}), sep(),
+                     item('git-branch', id='cut', maxWidth=6), sep(), item('git-branch', id='hide', metadata={'hide': 'no-git'})]
+    cases.append(case('git/detached/commit', [detached_line], payload={'cwd': '__HOME__/repo'}, setup=detached, width='200'))
+    cases.append(case('git/detached/jj-elsewhere', [detached_line], payload={'cwd': '__HOME__/repo'}, setup=detached + fake_jj, width='200', env=jj_path))
+    cases.append(case('git/detached/jj-colocated', [detached_line], payload={'cwd': '__HOME__/repo'}, setup=detached + fake_jj + ' && mkdir .jj', width='200', env=jj_path))
+    cases.append(case('git/detached/jj-file-not-dir', [detached_line], payload={'cwd': '__HOME__/repo'}, setup=detached + fake_jj + ' && touch .jj', width='200', env=jj_path))
+    cases.append(case('git/detached/jj-fails', [detached_line], payload={'cwd': '__HOME__/repo'}, setup=detached + fake_jj.replace('echo /somewhere', 'exit 1') + ' && mkdir .jj', width='200', env=jj_path))
+    cases.append(case('git/detached/jj-silent', [detached_line], payload={'cwd': '__HOME__/repo'}, setup=detached + fake_jj.replace('echo /somewhere', 'true') + ' && mkdir .jj', width='200', env=jj_path))
+    cases.append(case('git/detached/unborn', [detached_line], payload={'cwd': '__HOME__/repo'}, setup='git init -q -b main repo && cd repo && git checkout -q --orphan x 2>/dev/null; printf abc > .git/HEAD', width='200'))
     cases.append(case('git/workspace-fallback', [[item('git-branch')]], payload={'cwd': ' ', 'workspace': {'current_dir': '', 'project_dir': '__HOME__/repo'}}, setup=REPO))
     cases.append(case('git/missing-cwd-dir', [[item('git-branch'), sep(), item('git-changes')]], payload={'cwd': '__HOME__/does-not-exist'}, setup=REPO))
     return cases

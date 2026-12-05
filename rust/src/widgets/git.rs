@@ -103,6 +103,15 @@ fn abbreviate_branch(branch: &str) -> String {
         .join("/")
 }
 
+/// Whether jj owns the repository: a Jujutsu workspace whose `.jj` sits in
+/// git's own work tree, not one further up.
+fn is_colocated_jj(context: &Context<'_>) -> Fast<bool> {
+    if !context.shared.git.is_inside_jj(context.status) {
+        return Ok(false);
+    }
+    Ok(run(context, "rev-parse --show-toplevel")?.is_some_and(|top_level| std::path::Path::new(&top_level).join(".jj").is_dir()))
+}
+
 /// The `git-branch` widget.
 pub fn branch(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
     let symbol = item.character.as_deref().unwrap_or("\u{2387}");
@@ -111,12 +120,18 @@ pub fn branch(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
     if !is_inside_work_tree(context)? {
         return Ok(no_git());
     }
-    let Some(head) = run(context, "symbolic-ref HEAD")? else {
-        // A detached HEAD shows its commit, unless jj owns the repository.
-        return unsupported("detached HEAD");
+    let head = run(context, "symbolic-ref HEAD")?;
+    let name = head.as_deref().map(|head| head.strip_prefix("refs/heads/").unwrap_or(head));
+    // A detached HEAD has no branch, so it shows its commit in parentheses,
+    // unabbreviated. jj keeps git's HEAD detached in a colocated repository, on
+    // a commit the user never checked out: no branch at all.
+    let (reference, display) = match name {
+        Some(name) => (name.to_string(), if item.flag("fishStyle") { abbreviate_branch(name) } else { name.to_string() }),
+        None => match if is_colocated_jj(context)? { None } else { run(context, "rev-parse --short HEAD")? } {
+            Some(commit) => (commit.clone(), format!("({commit})")),
+            None => return Ok(no_git()),
+        },
     };
-    let name = head.strip_prefix("refs/heads/").unwrap_or(&head);
-    let display = if item.flag("fishStyle") { abbreviate_branch(name) } else { name.to_string() };
     let text = if item.raw_value { display } else { format!("{prefix}{display}") };
     let text = match item.max_width.filter(|max_width| *max_width > 0.0) {
         Some(max_width) => truncate(&text, max_width, true),
@@ -134,7 +149,7 @@ pub fn branch(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
         return Ok(Some(text));
     };
     let scheme = if trim(&url).to_lowercase().starts_with("http://") { "http" } else { "https" };
-    let target = format!("{scheme}://{}/{}/{}/tree/{}", remote.host, remote.owner, remote.repo, encode_path(name));
+    let target = format!("{scheme}://{}/{}/{}/tree/{}", remote.host, remote.owner, remote.repo, encode_path(&reference));
     Ok(Some(hyperlink(&target, &text)))
 }
 
