@@ -6,15 +6,15 @@
 use std::cmp::Ordering;
 
 use crate::width_tables::{
-    ATTACHES, CONJUNCT_EXTEND, CONSONANT, CONTROL, DEFAULT_IGNORABLE, EMOJI, EMOJI_PRESENTATION, EXTEND, EXTENDED_PICTOGRAPHIC, FLAG_PAIRS, LINKER, MARK,
-    PREPEND, RANGES, WIDE,
+    ATTACHES, CONJUNCT_EXTEND, CONSONANT, CONTROL, DEFAULT_IGNORABLE, EMOJI, EMOJI_PRESENTATION, EXTEND, EXTENDED_PICTOGRAPHIC, FLAG_PAIRS, HANGUL_L,
+    HANGUL_LV, HANGUL_LVT, HANGUL_T, HANGUL_V, LINKER, MARK, PREPEND, RANGES, WIDE,
 };
 
 const ZERO_WIDTH_JOINER: char = '\u{200d}';
 const KEYCAP: char = '\u{20e3}';
 const FIRST_REGIONAL_INDICATOR: u32 = 0x1f1e6;
 
-fn properties(character: char) -> u16 {
+fn properties(character: char) -> u32 {
     let code = character as u32;
     let found = RANGES.binary_search_by(|&(start, end, _)| {
         if code < start {
@@ -28,7 +28,7 @@ fn properties(character: char) -> u16 {
     found.map_or(0, |index| RANGES[index].2)
 }
 
-fn has(character: char, property: u16) -> bool {
+fn has(character: char, property: u32) -> bool {
     properties(character) & property != 0
 }
 
@@ -118,31 +118,39 @@ fn grapheme_width(grapheme: &str) -> usize {
     }
 }
 
-/// Columns `string-width` gives a cluster: the sum over its graphemes, split
-/// as `Intl.Segmenter` splits them.
-fn string_width(cluster: &str) -> usize {
-    let mut width = 0;
-    let mut start = 0;
-    let mut previous = None;
+/// The first grapheme of the text, as `Intl.Segmenter` splits it.
+///
+/// ```
+/// use ccstatusline_rust::width::grapheme;
+/// assert_eq!(grapheme("e\u{301}x"), "e\u{301}");
+/// assert_eq!(grapheme("\u{1f468}\u{200d}\u{1f469}!"), "\u{1f468}\u{200d}\u{1f469}");
+/// assert_eq!(grapheme("\r\nx"), "\r\n");
+/// ```
+pub fn grapheme(text: &str) -> &str {
+    let mut previous: Option<(char, u32)> = None;
     // What the rules that look further back than one character need: an
     // emoji, extenders and a joiner; a consonant, then a linker; how many
     // regional indicators in a row.
     let (mut pictograph, mut pictograph_joined) = (false, false);
     let mut conjunct = None;
     let mut indicators = 0;
-    for (offset, character) in cluster.char_indices() {
+    for (offset, character) in text.char_indices() {
         let flags = properties(character);
-        if let Some(previous) = previous {
-            let joins = !has(previous, CONTROL)
-                && flags & CONTROL == 0
-                && (flags & ATTACHES != 0
-                    || has(previous, PREPEND)
+        if let Some((before, before_flags)) = previous {
+            let joins = if (before_flags | flags) & CONTROL != 0 {
+                before == '\r' && character == '\n'
+            } else {
+                flags & ATTACHES != 0
+                    || before_flags & PREPEND != 0
+                    || (before_flags & HANGUL_L != 0 && flags & (HANGUL_L | HANGUL_V | HANGUL_LV | HANGUL_LVT) != 0)
+                    || (before_flags & (HANGUL_LV | HANGUL_V) != 0 && flags & (HANGUL_V | HANGUL_T) != 0)
+                    || (before_flags & (HANGUL_LVT | HANGUL_T) != 0 && flags & HANGUL_T != 0)
                     || (flags & CONSONANT != 0 && conjunct == Some(true))
                     || (flags & EXTENDED_PICTOGRAPHIC != 0 && pictograph_joined)
-                    || (is_regional_indicator(character) && indicators % 2 == 1));
+                    || (is_regional_indicator(character) && indicators % 2 == 1)
+            };
             if !joins {
-                width += grapheme_width(&cluster[start..offset]);
-                start = offset;
+                return &text[..offset];
             }
         }
         pictograph_joined = pictograph && character == ZERO_WIDTH_JOINER;
@@ -155,9 +163,21 @@ fn string_width(cluster: &str) -> usize {
             None
         };
         indicators = if is_regional_indicator(character) { indicators + 1 } else { 0 };
-        previous = Some(character);
+        previous = Some((character, flags));
     }
-    width + grapheme_width(&cluster[start..])
+    text
+}
+
+/// Columns `string-width` gives a cluster: the sum over its graphemes.
+fn string_width(cluster: &str) -> usize {
+    let mut width = 0;
+    let mut rest = cluster;
+    while !rest.is_empty() {
+        let first = grapheme(rest);
+        width += grapheme_width(first);
+        rest = &rest[first.len()..];
+    }
+    width
 }
 
 /// Columns one display cluster takes.

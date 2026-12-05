@@ -34,11 +34,13 @@ const TICK = String.fromCharCode(96);
 const segmenter = new Intl.Segmenter();
 const segments = (text) => { let count = 0; for (const _ of segmenter.segment(text)) { count++; } return count; };
 const ZWJ = cp(0x200d), ACUTE = cp(0x301), KA = cp(0x915), VIRAMA = cp(0x94d), FACE = cp(0x1f600);
+const CHOSEONG = cp(0x1100), JUNGSEONG = cp(0x1161), JONGSEONG = cp(0x11a8);
 const properties = {
     MARK: /^\p{M}$/u, EXTENDED_PICTOGRAPHIC: /^\p{Extended_Pictographic}$/u, EMOJI_PRESENTATION: /^\p{Emoji_Presentation}$/u,
     DEFAULT_IGNORABLE: /^\p{Default_Ignorable_Code_Point}$/u
 };
-const FLAGS = ['MARK', 'EXTENDED_PICTOGRAPHIC', 'EMOJI_PRESENTATION', 'DEFAULT_IGNORABLE', 'WIDE', 'EMOJI', 'ATTACHES', 'EXTEND', 'CONTROL', 'PREPEND', 'CONSONANT', 'LINKER', 'CONJUNCT_EXTEND'];
+const FLAGS = ['MARK', 'EXTENDED_PICTOGRAPHIC', 'EMOJI_PRESENTATION', 'DEFAULT_IGNORABLE', 'WIDE', 'EMOJI', 'ATTACHES', 'EXTEND', 'CONTROL', 'PREPEND', 'CONSONANT', 'LINKER', 'CONJUNCT_EXTEND',
+    'HANGUL_L', 'HANGUL_V', 'HANGUL_T', 'HANGUL_LV', 'HANGUL_LVT'];
 const bit = Object.fromEntries(FLAGS.map((name, index) => [name, 1 << index]));
 
 function flagsOf(code) {
@@ -58,6 +60,19 @@ function flagsOf(code) {
     if (!control && !attaches && segments(KA + VIRAMA + character) === 1) { flags |= bit.CONSONANT; }
     if (attaches && segments(KA + character + KA) === 1) { flags |= bit.LINKER; }
     if (attaches && segments(KA + VIRAMA + character + KA) === 1) { flags |= bit.CONJUNCT_EXTEND; }
+    if (!control && !attaches && !(flags & bit.PREPEND)) {
+        // Hangul syllable parts, told apart by which neighbours they join.
+        const afterL = segments(CHOSEONG + character) === 1, beforeV = segments(character + JUNGSEONG) === 1;
+        if (segments(character + CHOSEONG) === 1) {
+            flags |= bit.HANGUL_L;
+        } else if (afterL && beforeV && segments(JUNGSEONG + character) === 1) {
+            flags |= bit.HANGUL_V;
+        } else if (segments(JUNGSEONG + character) === 1) {
+            flags |= bit.HANGUL_T;
+        } else if (afterL) {
+            flags |= beforeV ? bit.HANGUL_LV : bit.HANGUL_LVT;
+        }
+    }
     return flags;
 }
 
@@ -109,7 +124,7 @@ const pools = {
     indicators: [0x1f1fa, 0x1f1f8, 0x1f1e9, 0x1f1ea, 0x1f1ff, 0x1f1e6, 0x1f1fd],
     marks: [0x301, 0x308, 0x20d0, 0x903, 0x102b, 0xbbe, 0x94d, 0x93c, 0xe31, 0xe33, 0xf71, 0xf7f, 0x17d2, 0x17b6, 0x1ab0, 0xfe20, 0x1d165, 0x302e, 0x9be, 0xd4d, 0x1038, 0x11720],
     indic: [0x915, 0x937, 0x94d, 0x200d, 0x200c, 0x995, 0x9cd, 0xb95, 0xbcd, 0xd15, 0xd4d, 0xa95, 0xacd, 0xc15, 0xc4d, 0x1b13, 0x1b44],
-    hangul: [0x1100, 0x1161, 0x11a8, 0xac00, 0xac01, 0x115f, 0x1160, 0x3164, 0xffa0],
+    hangul: [0x1100, 0x1161, 0x11a8, 0xac00, 0xac01, 0x115f, 0x1160, 0x3164, 0xffa0, 0xa960, 0xd7b0, 0xd7cb, 0x16d63, 0x16d67, 0xd7a3],
     prepend: [0x600, 0xd4e, 0x110bd, 0x6dd, 0x70f],
     controls: [0x9, 0xa, 0xd, 0x1, 0x7f, 0x85, 0x9c, 0x90, 0x2028, 0xe0001],
     zero: [0x200b, 0x200c, 0x200e, 0xfeff, 0x2060, 0xad, 0x34f, 0x61c, 0x180e, 0xfff0, 0xe0020],
@@ -148,6 +163,10 @@ for (let index = 0; index < 4000 * scale; index++) {
     const ellipsis = random() < 0.6;
     vectors.push(['T', hex(text), maxWidth, ellipsis ? 1 : 0, hex(truncateStyledText(text, maxWidth, { ellipsis }))].join('\t'));
 }
+for (let index = 0; index < 6000 * scale; index++) {
+    const text = randomText(1 + Math.floor(random() * 10), false);
+    vectors.push(['G', hex(text), Array.from(segmenter.segment(text), (part) => Buffer.byteLength(part.segment)).join(',')].join('\t'));
+}
 fs.writeFileSync(vectorsPath, vectors.join('\n') + '\n');
 
 function chunk(list, size) { const rows = []; for (let index = 0; index < list.length; index += size) { rows.push(list.slice(index, index + size)); } return rows; }
@@ -155,7 +174,9 @@ const descriptions = {
     MARK: 'General category Mark.', EXTENDED_PICTOGRAPHIC: 'Extended_Pictographic.', EMOJI_PRESENTATION: 'Emoji_Presentation.', DEFAULT_IGNORABLE: 'Default_Ignorable_Code_Point.',
     WIDE: 'East Asian wide or fullwidth: two columns.', EMOJI: 'Matches the emoji pattern on its own.', ATTACHES: 'Never starts a grapheme after an ordinary character (Extend, ZWJ, SpacingMark).',
     EXTEND: 'Grapheme_Cluster_Break=Extend.', CONTROL: 'A grapheme of its own (Control, CR, LF).', PREPEND: 'Grapheme_Cluster_Break=Prepend.',
-    CONSONANT: 'Indic_Conjunct_Break=Consonant.', LINKER: 'Indic_Conjunct_Break=Linker.', CONJUNCT_EXTEND: 'Indic_Conjunct_Break=Extend or Linker.'
+    CONSONANT: 'Indic_Conjunct_Break=Consonant.', LINKER: 'Indic_Conjunct_Break=Linker.', CONJUNCT_EXTEND: 'Indic_Conjunct_Break=Extend or Linker.',
+    HANGUL_L: 'Hangul leading consonant.', HANGUL_V: 'Hangul vowel.', HANGUL_T: 'Hangul trailing consonant.', HANGUL_LV: 'Hangul syllable without a trailing consonant.',
+    HANGUL_LVT: 'Hangul syllable with a trailing consonant.'
 };
 const version = bundle.match(/PACKAGE_VERSION = "([^"]+)"/)[1];
 const lines = [
@@ -163,11 +184,11 @@ const lines = [
     '//! ' + TICK + 'tools/gen-width.cjs' + TICK + ' from the ccstatusline ' + version + ' bundle on Node ' + process.version + ' (Unicode ' + process.versions.unicode + ', ICU ' + process.versions.icu + ');',
     '//! do not edit by hand.',
     '',
-    ...FLAGS.map((name, index) => '/// ' + descriptions[name] + '\npub const ' + name + ': u16 = 1 << ' + index + ';'),
+    ...FLAGS.map((name, index) => '/// ' + descriptions[name] + '\npub const ' + name + ': u32 = 1 << ' + index + ';'),
     '',
     '/// Inclusive code point ranges and the properties every code point in each has.',
     '#[rustfmt::skip]',
-    'pub const RANGES: [(u32, u32, u16); ' + ranges.length + '] = [',
+    'pub const RANGES: [(u32, u32, u32); ' + ranges.length + '] = [',
     ...chunk(ranges.map(([start, end, flags]) => '(0x' + start.toString(16) + ', 0x' + end.toString(16) + ', ' + flags + '),'), 6).map((row) => '    ' + row.join(' ')),
     '];',
     '',

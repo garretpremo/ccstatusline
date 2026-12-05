@@ -6,6 +6,7 @@ use ccstatusline_rust::jsnum::{number_to_string, parse_int, to_fixed};
 use ccstatusline_rust::transcript::record::parse;
 use ccstatusline_rust::transcript::reference::parse_reference;
 use ccstatusline_rust::transcript::{analyze, Options, Parser};
+use ccstatusline_rust::width::grapheme;
 use proptest::prelude::*;
 use serde_json::{json, Value};
 
@@ -17,11 +18,12 @@ fn unhex(hex: &str) -> String {
     String::from_utf8(bytes).unwrap()
 }
 
-/// Widths and cuts computed by the original's own code, one `W<TAB>text<TAB>width`
-/// or `T<TAB>text<TAB>max width<TAB>ellipsis<TAB>result` per line, text in hex.
+/// Widths and cuts computed by the original's own code, and graphemes by its
+/// runtime: one `W<TAB>text<TAB>width`, `T<TAB>text<TAB>max width<TAB>ellipsis<TAB>result`
+/// or `G<TAB>text<TAB>byte length of each grapheme` per line, text in hex.
 /// `CCSTATUSLINE_RS_WIDTH_VECTORS` names another file of them to check instead.
 #[test]
-fn widths_and_cuts_match_the_original_on_recorded_vectors() {
+fn widths_cuts_and_graphemes_match_the_original_on_recorded_vectors() {
     let mut checked = 0;
     let vectors = std::env::var("CCSTATUSLINE_RS_WIDTH_VECTORS")
         .map_or_else(|_| include_str!("data/width.tsv").to_string(), |path| std::fs::read_to_string(path).unwrap());
@@ -30,11 +32,20 @@ fn widths_and_cuts_match_the_original_on_recorded_vectors() {
         let text = unhex(fields[1]);
         match fields[0] {
             "W" => assert_eq!(visible_width(&text), fields[2].parse::<usize>().unwrap(), "width of {text:?}"),
+            "G" => {
+                let mut lengths = Vec::new();
+                let mut rest = text.as_str();
+                while !rest.is_empty() {
+                    lengths.push(grapheme(rest).len().to_string());
+                    rest = &rest[grapheme(rest).len()..];
+                }
+                assert_eq!(lengths.join(","), fields[2], "graphemes of {text:?}");
+            }
             _ => assert_eq!(truncate(&text, fields[2].parse().unwrap(), fields[3] == "1"), unhex(fields[4]), "{text:?} cut to {}", fields[2]),
         }
         checked += 1;
     }
-    assert!(checked > 12000);
+    assert!(checked > 18000);
 }
 
 #[test]
