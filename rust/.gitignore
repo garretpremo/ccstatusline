@@ -1,6 +1,9 @@
 /target
+/target-native
 /legacy-dist
 /parity/.work
 /bench/.work
 /bench/bin
+/pgo-data
+*.profraw
 __pycache__

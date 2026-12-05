@@ -136,8 +136,12 @@ fn finished(status: ExitStatus, output: &[u8]) -> Fast<Outcome> {
     }
 }
 
-fn kill(child: &Child) {
-    let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
+/// Kills the command and everything it started. Until the shell has become a
+/// group leader there is no group yet, and only the process itself to kill.
+fn kill(child: &mut Child) {
+    if kill_process_group(Pid::from_child(child), Signal::KILL).is_err() {
+        let _ = child.kill();
+    }
 }
 
 enum Chunk {
@@ -197,7 +201,7 @@ fn execute(request: &Request<'_>) -> Fast<Outcome> {
             Ok(Chunk::Data(data)) if data.len() <= MAX_STDOUT_BYTES - output.len() => output.extend_from_slice(&data),
             Ok(Chunk::End) => break,
             Ok(Chunk::Data(_) | Chunk::Failed) | Err(RecvTimeoutError::Disconnected) => {
-                kill(&child);
+                kill(&mut child);
                 return Ok(Outcome::failed("[Error]"));
             }
             // The deadline passed with the output still open: a command that
@@ -206,7 +210,7 @@ fn execute(request: &Request<'_>) -> Fast<Outcome> {
                 return match child.try_wait() {
                     Ok(Some(status)) => finished(status, &output),
                     _ => {
-                        kill(&child);
+                        kill(&mut child);
                         Ok(Outcome::failed("[Timeout]"))
                     }
                 };
@@ -218,7 +222,7 @@ fn execute(request: &Request<'_>) -> Fast<Outcome> {
         match child.try_wait() {
             Ok(Some(status)) => return finished(status, &output),
             Ok(None) if deadline.is_some_and(|deadline| Instant::now() >= deadline) => {
-                kill(&child);
+                kill(&mut child);
                 return Ok(Outcome::failed("[Timeout]"));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(1)),
