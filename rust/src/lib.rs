@@ -46,7 +46,7 @@ pub fn render(arguments: &[String], input: &str, env: &Env) -> Fast<String> {
         [flag, path] if flag == "--config" && !path.starts_with("--") => Some(PathBuf::from(path)),
         _ => return unsupported("command-line arguments"),
     };
-    if input.trim().is_empty() {
+    if jstext::trim(input).is_empty() {
         return unsupported("no input");
     }
     if env.home.as_os_str().is_empty() {
@@ -58,8 +58,7 @@ pub fn render(arguments: &[String], input: &str, env: &Env) -> Fast<String> {
         return unsupported("settings.json is unreadable");
     };
     let settings = settings::parse(&settings_text)?;
-    let session_id = status.session_id().ok().flatten();
-    let width = termwidth::terminal_width(env, session_id, settings.width_cache_ttl_seconds)?;
+    let width = termwidth::terminal_width(env, status.session_id(), settings.width_cache_ttl_seconds)?;
     let shared = widgets::Shared::default();
     let context = widgets::Context { status: &status, settings: &settings, env, shared: &shared, terminal_width: width };
     render::render_lines(&context)

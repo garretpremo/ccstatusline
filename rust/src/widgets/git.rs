@@ -1,11 +1,13 @@
 //! The git widgets: `git-branch`, `git-ahead-behind` and `git-changes`.
 
 use super::Context;
-use crate::ansi::guard;
+use crate::ansi::truncate;
 use crate::jsnum::parse_int;
+use crate::jstext::trim;
 use crate::settings::Item;
 use crate::unsupported::{unsupported, Fast};
 use crate::uri::{encode_path, hyperlink};
+use crate::width::grapheme;
 
 fn run(context: &Context<'_>, command: &str) -> Fast<Option<String>> {
     context.shared.git.run(command, context.status, context.env, context.settings.git_cache_ttl_seconds)
@@ -49,7 +51,12 @@ fn parse_scp_like(url: &str) -> Option<Remote> {
 /// plain `http`, `https`, `ssh` or `git` with an ordinary host and path, or
 /// the scp-like form. `Ok(None)` when the URL names no owner and repository.
 fn parse_remote(url: &str) -> Fast<Option<Remote>> {
-    let url = url.trim();
+    let url = trim(url);
+    // A line break or control character takes the original's patterns and URL
+    // parser down paths this port does not follow.
+    if url.contains(|character: char| character.is_control() || matches!(character, '\u{2028}' | '\u{2029}')) {
+        return unsupported("remote URL needs full URL parsing");
+    }
     if url.is_empty() {
         return Ok(None);
     }
@@ -84,7 +91,7 @@ fn parse_remote(url: &str) -> Fast<Option<Remote>> {
 /// Fish-style abbreviation: every segment but the last cut to its first character.
 fn abbreviate_branch(branch: &str) -> String {
     let parts: Vec<&str> = branch.split('/').collect();
-    let first_character = |part: &str| part.chars().next().map(String::from).unwrap_or_default();
+    let first_character = |part: &str| grapheme(part).to_string();
     if parts.len() == 1 {
         return first_character(branch);
     }
@@ -109,9 +116,12 @@ pub fn branch(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
         return unsupported("detached HEAD");
     };
     let name = head.strip_prefix("refs/heads/").unwrap_or(&head);
-    guard(name, "branch name")?;
     let display = if item.flag("fishStyle") { abbreviate_branch(name) } else { name.to_string() };
     let text = if item.raw_value { display } else { format!("{prefix}{display}") };
+    let text = match item.max_width.filter(|max_width| *max_width > 0.0) {
+        Some(max_width) => truncate(&text, max_width, true),
+        None => text,
+    };
 
     let links = item.flag("linkToRepo") || (item.meta("linkToRepo").is_none() && item.flag("linkToGitHub"));
     if !links {
@@ -120,11 +130,10 @@ pub fn branch(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
     let Some(url) = run(context, "remote get-url -- origin")? else {
         return Ok(Some(text));
     };
-    guard(&url, "remote URL")?;
     let Some(remote) = parse_remote(&url)? else {
         return Ok(Some(text));
     };
-    let scheme = if url.trim().to_lowercase().starts_with("http://") { "http" } else { "https" };
+    let scheme = if trim(&url).to_lowercase().starts_with("http://") { "http" } else { "https" };
     let target = format!("{scheme}://{}/{}/{}/tree/{}", remote.host, remote.owner, remote.repo, encode_path(name));
     Ok(Some(hyperlink(&target, &text)))
 }

@@ -188,7 +188,7 @@ const lines = [
     '',
     '/// Inclusive code point ranges and the properties every code point in each has.',
     '#[rustfmt::skip]',
-    'pub const RANGES: [(u32, u32, u32); ' + ranges.length + '] = [',
+    'pub static RANGES: [(u32, u32, u32); ' + ranges.length + '] = [',
     ...chunk(ranges.map(([start, end, flags]) => '(0x' + start.toString(16) + ', 0x' + end.toString(16) + ', ' + flags + '),'), 6).map((row) => '    ' + row.join(' ')),
     '];',
     '',

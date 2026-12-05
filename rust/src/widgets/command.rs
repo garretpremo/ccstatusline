@@ -1,10 +1,10 @@
 //! The `custom-command` widget: a shell command's output.
 
 use super::Context;
-use crate::ansi::{splits_a_character, strip_sgr, truncate, visible_text};
+use crate::ansi::{strip_sgr, truncate, visible_text};
 use crate::command::{run, Outcome, Request};
 use crate::settings::Item;
-use crate::unsupported::{unsupported, Fast};
+use crate::unsupported::Fast;
 
 /// Milliseconds a command may run when the item sets no timeout.
 const DEFAULT_TIMEOUT_MS: f64 = 1000.0;
@@ -26,9 +26,6 @@ pub fn render(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
         Outcome::Output(stdout) => stdout,
         Outcome::Failed(marker) => return Ok(Some(marker)),
     };
-    if splits_a_character(&stdout) {
-        return unsupported("command output with an escape the original cuts mid-character");
-    }
     let output = if item.preserve_colors { stdout } else { visible_text(&stdout) };
     if visible_text(&output).is_empty() {
         return Ok(None);

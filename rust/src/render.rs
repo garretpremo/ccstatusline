@@ -2,11 +2,11 @@
 //! groups, flexible space and truncation, in the order the original applies
 //! them.
 
-use crate::ansi::{replace_spaces_for_output, restore_style_after_resets, sanitize, strip_sgr, truncate, visible_text, visible_width};
+use crate::ansi::{replace_spaces_for_output, restore_style_after_resets, sanitize, splits_a_character, strip_sgr, truncate, visible_text, visible_width};
 use crate::color::{ansi_code, apply, chalk_gray, chalk_reset, Dim, Style};
 use crate::jstext::trim;
 use crate::settings::{Item, Merge, PaddingSide, Settings};
-use crate::unsupported::Fast;
+use crate::unsupported::{unsupported, Fast};
 use crate::widgets::{check_item, colors_only_its_runs, default_color, preserves_colors, render, Context};
 
 /// Columns kept free at the right edge for Claude Code's own padding.
@@ -39,7 +39,7 @@ fn format_separator(separator: &str) -> String {
 
 /// Whether the item is a separator that renders only whitespace.
 fn is_spacing_separator(item: &Item, settings: &Settings) -> bool {
-    item.kind == "separator" && item.character.as_deref().or(settings.default_separator.as_deref()).unwrap_or("|").trim().is_empty()
+    item.kind == "separator" && item.character.as_deref().or(settings.default_separator.as_deref()).is_some_and(|character| trim(character).is_empty())
 }
 
 /// Applies a style with the global overrides on top.
@@ -341,6 +341,15 @@ fn render_line(items: &[Item], contents: &[String], settings: &Settings, width: 
     }
 }
 
+/// The original cuts a two-character escape sequence after one UTF-16 unit,
+/// leaving half a character behind, which only it can print.
+fn declines_split_character(text: &str) -> Fast<()> {
+    if splits_a_character(text) {
+        return unsupported("escape sequence the original cuts mid-character");
+    }
+    Ok(())
+}
+
 /// Renders every configured line into the text the status line prints.
 pub fn render_lines(context: &Context<'_>) -> Fast<String> {
     let settings = context.settings;
@@ -363,7 +372,9 @@ pub fn render_lines(context: &Context<'_>) -> Fast<String> {
                 }
                 let text = if settings.minimalist { render(&Item { raw_value: true, ..item.clone() }, context)? } else { render(item, context)? };
                 // Only colors and safe links may reach the terminal.
-                *content = sanitize(&text.unwrap_or_default());
+                let text = text.unwrap_or_default();
+                declines_split_character(&text)?;
+                *content = sanitize(&text);
             }
         }
     }
@@ -377,6 +388,7 @@ pub fn render_lines(context: &Context<'_>) -> Fast<String> {
             continue;
         }
         let line = render_line(items, contents, settings, width);
+        declines_split_character(&line)?;
         if !trim(&visible_text(&line)).is_empty() {
             output.push_str("\x1b[0m");
             output.push_str(&replace_spaces_for_output(&sanitize(&line)));

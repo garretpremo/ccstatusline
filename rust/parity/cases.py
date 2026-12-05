@@ -599,8 +599,64 @@ EOF'''
     return cases
 
 
+def unicode_cases():
+    """Non-ASCII text arriving through settings, the payload and git."""
+    cases = []
+
+    def u(*parts):
+        return ''.join(part if isinstance(part, str) else chr(part) for part in parts)
+
+    wide, accent, face, family, flag, icon = u(0x4e2d, 0x6587), u('cafe', 0x301), u(0x1f600), u(0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f466), u(0x1f1fa, 0x1f1f8), u(0xf101)
+    for width in ('14', '30', '80'):
+        cases.append(case(f'unicode/settings/text/width{width}', [[text(wide), sep(character=u(0x2022)), text(accent, color='red'), sep(character=u(0x3000)), text(face + ' ' + family, backgroundColor='bgBlue'),
+                                                                   flex(), text(icon + ' ' + flag, merge=True), text(u('tab', 0x9, 'bell', 0x7, 'nl'))]], width=width))
+        cases.append(case(f'unicode/settings/defaults/width{width}', [[text('a'), text(wide), flex(), text(accent), text(icon)]], width=width,
+                          settings={'defaultSeparator': u(0x2502), 'defaultPadding': u(0x2003), 'inheritSeparatorColors': True}))
+    cases.append(case('unicode/settings/spacing-separators', [[text('a'), sep(character=u(0xfeff)), text(''), sep(), text('b'), sep(character=u(0x85)), text(''), sep(), text('c'), sep(character=u(0xa0)), flex(), text('d')]]))
+    cases.append(no_terminal('unicode/settings/spacing-separators-no-terminal', [[text('a'), sep(character=u(0x3000)), flex(), sep(character=u(0x85)), text('b')]]))
+    cases.append(case('unicode/settings/escapes-in-text', [[text(u('a', 0x1b, '[31mred', 0x1b, '[0m b', 0x1b, ']0;title', 0x7, 'c', 0x9b, '2Jd')), sep(character=u(0x1b, '[2K|')), text('z')]],
+                      settings={'defaultPadding': u(' ', 0x1b, '(B')}))
+    cases.append(case('unicode/settings/labels', [[item('model', metadata={'label': u(0x1f916, ' ')}), sep(), item('claude-session-id', metadata={'label': wide + ':'}), sep(),
+                                                   item('current-working-dir', character=icon, metadata={'label': u(0x1f4c1)}), sep(), item('current-working-dir', id='x', character=''),
+                                                   sep(), text('x', metadata={'hide': u(0xfeff, 'merge-target-hidden', 0x3000)}, merge=True), text('')]],
+                      payload={'model': 'opus', 'cwd': '/srv/app'}, width='120'))
+    cases.append(case('unicode/settings/numbers', [[item('current-working-dir', metadata={'segments': u(0xfeff, 0xa0, ' 2')}), sep(), item('current-working-dir', id='b', metadata={'segments': u(0x85, '2')})]],
+                      payload={'cwd': '/a/b/c/d'}))
+
+    models = [wide + ' (1M context)', u('Opus', 0xa0, 0xfeff, '(beta)'), u('A (b', 0x2028, 'c (d)'), 'A (b\nc) (d)', u('line', 0x2029, '(x)'), face + ' (' + flag + ')', u('M', 0x85, '(x)'), '(only)', u(0x3000, '(only)'), ')']
+    for index, model in enumerate(models):
+        cases.append(case(f'unicode/model/{index}', [[item('model'), sep(), item('model', id='raw', rawValue=True), sep(), item('claude-session-id')]], payload={'model': {'display_name': model}, 'session_id': accent + face}))
+
+    paths = ['/srv/' + wide + '/' + accent + '/app', '/' + face + '/.' + family + 'x/' + u('e', 0x301, 'f') + '/' + u(0x1100, 0x1161, 0x11a8, 'k') + '/end', '/a/.' + u(0x301) + 'b/' + u('.', 0x200d, 'x') + '/..x/./z',
+             '__HOME__/' + wide + '/' + flag + flag + '/deep', '/x/' + u(0x915, 0x94d, 0x937, 0x93e) + '/' + u(0xd, 0xa, 'q') + '/' + u(' ', 0x3000) + '/z', u('/tab', 0x9, 'x/b', 0x1b, '[31mc/d')]
+    for index, path in enumerate(paths):
+        variants = [{}, {'fishStyle': 'true'}, {'abbreviateHome': 'true'}, {'segments': '2'}, {'abbreviateHome': 'true', 'segments': '1'}, {'linkTo': 'file'}, {'linkTo': 'vscode', 'fishStyle': 'true'}]
+        cases.append(case(f'unicode/cwd/{index}', [[item('current-working-dir', id=f'c{position}', rawValue=True, metadata=metadata) for position, metadata in enumerate(variants)]], payload={'cwd': path}, width='400'))
+        cases.append(case(f'unicode/cwd/{index}/narrow', [[item('current-working-dir', metadata={'fishStyle': 'true'}), flex(), item('current-working-dir', id='b', metadata={'linkTo': 'file'})]], payload={'cwd': path}, width='24'))
+
+    branches = {'wide': wide + '/' + accent + '/tail', 'emoji': 'feat/' + face + family + '/' + flag + 'x', 'marks': u('e', 0x301, 'x/', 0x915, 0x94d, 0x937, '/z'), 'spaces': u('a', 0xa0, 'b/c', 0x3000),
+                'edge-spaces': u(0xfeff, 'lead/trail', 0xa0), 'percent': 'a%b/c#d/' + u(0xe9)}
+    for name, branch in branches.items():
+        setup = REPO + f'\ngit checkout -q -b "{branch}" && git remote add origin "git@github.com:{wide}/r' + u(0xe9) + 'po.git"'
+        line = [item('git-branch'), sep(), item('git-branch', id='fish', metadata={'fishStyle': 'true'}), sep(), item('git-branch', id='link', metadata={'linkToRepo': 'true'}), sep(),
+                item('git-branch', id='cut', maxWidth=6), sep(), item('git-branch', id='cut-link', maxWidth=5, rawValue=True, character=icon, metadata={'linkToRepo': 'true', 'fishStyle': 'true'}), sep(),
+                item('git-branch', id='symbol', character=face), sep(), item('git-branch', id='zero', maxWidth=0), sep(), item('git-branch', id='tiny', maxWidth=2.5)]
+        cases.append(case(f'unicode/git-branch/{name}', [line], payload={'cwd': '__HOME__/repo'}, setup=setup, width='400'))
+    bad = REPO + '\n' + r'''git checkout -q -b "$(printf 'bad\377name/x\303')"'''
+    cases.append(case('unicode/git-branch/invalid-utf8', [[item('git-branch'), sep(), item('git-branch', id='fish', metadata={'fishStyle': 'true'}), sep(), item('git-branch', id='link', metadata={'linkToRepo': 'true'})]],
+                      payload={'cwd': '__HOME__/repo'}, setup=bad + ' && git remote add origin https://example.com/o/r.git', width='200'))
+    cases.append(case('unicode/git-branch/symbols', [[item('git-ahead-behind', metadata={'symbolAhead': face, 'symbolBehind': wide}), sep(), item('git-changes', metadata={'symbolInsertions': accent, 'symbolDeletions': icon})]],
+                      payload={'cwd': '__HOME__/repo'}, setup=GIT_SETUPS['upstream-diverged'], width='200'))
+
+    invalid = {'lone-bytes': r"printf 'a\377b\376c'", 'cut-sequence': r"printf 'a\303'", 'overlong': r"printf '\300\257x\340\200\257y'", 'surrogate': r"printf '\355\240\200x\355\277\277'",
+               'too-large': r"printf '\364\220\200\200x\370\210\200\200\200y'", 'continuations': r"printf '\200\277\200x'", 'cut-four': r"printf '\360\237\230x\360\237'"}
+    for name, shell in invalid.items():
+        cases.append(case(f'unicode/invalid-utf8/{name}', [[command(shell), sep(), command(shell, id='b', maxWidth=3)]]))
+    return cases
+
+
 def all_cases():
-    cases = layout_cases() + widget_cases() + transcript_cases() + effort_cases() + git_cases() + usage_cases() + command_cases()
+    cases = layout_cases() + widget_cases() + transcript_cases() + effort_cases() + git_cases() + usage_cases() + command_cases() + unicode_cases()
     names = [entry['name'] for entry in cases]
     assert len(names) == len(set(names)), 'duplicate case names'
     return cases

@@ -1,13 +1,6 @@
 //! Measuring, cutting and cleaning text that carries escape sequences.
-//!
-//! The Node original measures any Unicode text with the `string-width`
-//! package. This port only vouches for text it can measure identically:
-//! printable ASCII, control characters, and the handful of one-column glyphs
-//! its own widgets draw. Anything else becomes an [`Unsupported`], which sends
-//! the render to the original.
 
 use crate::jsnum::parse_int;
-use crate::unsupported::{unsupported, Fast};
 use crate::width::{cluster, cluster_width, text_width};
 
 const ESC: char = '\x1b';
@@ -15,30 +8,6 @@ const BEL: char = '\x07';
 const C1_CSI: char = '\u{9b}';
 const C1_OSC: char = '\u{9d}';
 const ST: char = '\u{9c}';
-
-/// One-column glyphs the ported widgets draw themselves.
-const NARROW_GLYPHS: &[char] = &['\u{2387}', '\u{2591}', '\u{2593}', '\u{2588}', '\u{2191}', '\u{2193}', '\u{21bb}', '\u{2500}', '\u{2501}', '\u{2502}'];
-
-/// Whether this port measures the character exactly as the original does.
-pub fn is_measurable(character: char) -> bool {
-    matches!(character, ' '..='~') || NARROW_GLYPHS.contains(&character)
-}
-
-/// Accepts text that arrives from outside (the payload, settings, git) only
-/// when every character is measurable and none is a control character.
-///
-/// ```
-/// use ccstatusline_rust::ansi::guard;
-/// assert!(guard("feature/login", "branch").is_ok());
-/// assert!(guard("caf\u{e9}", "branch").is_err());
-/// assert!(guard("a\x1b[31m", "branch").is_err());
-/// ```
-pub fn guard(text: &str, what: &str) -> Fast<()> {
-    match text.chars().find(|character| !is_measurable(*character)) {
-        Some(character) => unsupported(format!("{what} holds U+{:04X}", character as u32)),
-        None => Ok(()),
-    }
-}
 
 /// How an OSC 8 hyperlink sequence ended, which its closing sequence repeats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

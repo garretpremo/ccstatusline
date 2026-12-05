@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::ansi::guard;
 use crate::color::{check_spec, Dim, Level};
 use crate::json::{object, opt_array_of, opt_bool, opt_number, opt_object, opt_str, Object};
+use crate::jstext::trim;
 use crate::unsupported::{unsupported, Fast};
 
 /// The settings schema version this port reads.
@@ -72,7 +72,7 @@ impl Item {
 
     /// Whether a hide state is enabled: `metadata.hide` lists the enabled keys.
     pub fn hides(&self, key: &str) -> bool {
-        self.meta("hide").is_some_and(|list| list.split(',').any(|entry| entry.trim() == key))
+        self.meta("hide").is_some_and(|list| list.split(',').any(|entry| trim(entry) == key))
     }
 
     /// Whether this is a `custom-command` item.
@@ -134,10 +134,6 @@ const UNPORTED_ITEM_KEYS: &[&str] = &["numberFormat", "customSymbol"];
 const COMMAND_ITEM_KEYS: &[&str] = &["commandPath", "maxWidth", "preserveColors", "timeout"];
 const COMMAND_KIND: &str = "custom-command";
 
-fn guarded(text: Option<&str>, what: &str) -> Fast<Option<String>> {
-    text.map(|text| guard(text, what).map(|()| text.to_string())).transpose()
-}
-
 fn color(object: &Object, key: &str) -> Fast<Option<String>> {
     let spec = opt_str(object, key)?;
     if let Some(spec) = spec {
@@ -154,7 +150,8 @@ fn parse_item(value: &Value) -> Fast<Item> {
     let Some(kind) = opt_str(object, "type")? else {
         return unsupported("widget item without a type");
     };
-    let unported = UNPORTED_ITEM_KEYS.iter().chain(COMMAND_ITEM_KEYS.iter().filter(|_| kind != COMMAND_KIND));
+    let is_read = |key: &str| kind == COMMAND_KIND || (key == "maxWidth" && kind == "git-branch");
+    let unported = UNPORTED_ITEM_KEYS.iter().chain(COMMAND_ITEM_KEYS.iter().filter(|key| !is_read(key)));
     if let Some(key) = unported.into_iter().find(|key| object.contains_key(**key)) {
         return unsupported(format!("item option {key}"));
     }
@@ -177,7 +174,6 @@ fn parse_item(value: &Value) -> Fast<Item> {
             let Some(text) = value.as_str() else {
                 return unsupported("item metadata value is not a string");
             };
-            guard(text, "item metadata")?;
             metadata.insert(key.clone(), text.to_string());
         }
     }
@@ -187,9 +183,9 @@ fn parse_item(value: &Value) -> Fast<Item> {
         background: color(object, "backgroundColor")?,
         bold: opt_bool(object, "bold")?.unwrap_or(false),
         dim,
-        character: guarded(opt_str(object, "character")?, "separator character")?,
+        character: opt_str(object, "character")?.map(str::to_string),
         raw_value: opt_bool(object, "rawValue")?.unwrap_or(false),
-        custom_text: guarded(opt_str(object, "customText")?, "custom text")?,
+        custom_text: opt_str(object, "customText")?.map(str::to_string),
         merge,
         metadata,
         command_path: opt_str(object, "commandPath")?.map(str::to_string),
@@ -238,7 +234,7 @@ fn check_update_message(root: &Object) -> Fast<()> {
         Some(Value::Number(number)) => number.as_f64().unwrap_or(0.0),
         Some(_) => return unsupported("updatemessage is invalid"),
     };
-    if !message.trim().is_empty() && remaining > 0.0 {
+    if !trim(message).is_empty() && remaining > 0.0 {
         return unsupported("pending update message");
     }
     Ok(())
@@ -313,8 +309,8 @@ pub fn parse(text: &str) -> Fast<Settings> {
     Ok(Settings {
         lines,
         level: Level(u8::try_from(level).unwrap_or(2)),
-        default_separator: guarded(opt_str(root, "defaultSeparator")?, "default separator")?,
-        default_padding: guarded(opt_str(root, "defaultPadding")?, "default padding")?,
+        default_separator: opt_str(root, "defaultSeparator")?.map(str::to_string),
+        default_padding: opt_str(root, "defaultPadding")?.map(str::to_string),
         padding_side,
         inherit_separator_colors: opt_bool(root, "inheritSeparatorColors")?.unwrap_or(false),
         override_background: color_override(root, "overrideBackgroundColor")?,
@@ -359,7 +355,6 @@ mod tests {
             r#","colorLevel":4"#,
             r#","colorLevel":2.5"#,
             r#","defaultPaddingSide":"top""#,
-            r#","defaultSeparator":"\u00e9""#,
             r#","gitCacheTtlSeconds":90"#,
             r#","globalBold":"yes""#,
             r#","powerline":{"separators":[1]}"#,
@@ -371,9 +366,7 @@ mod tests {
         ] {
             assert!(with(extra).is_err(), "{extra}");
         }
-        for extra in
-            [r#","maxWidth":10"#, r#","dim":"half""#, r#","merge":"x""#, r#","metadata":{"a":1}"#, r#","color":"gradient:x""#, r#","customText":"\u001b[31m""#]
-        {
+        for extra in [r#","maxWidth":10"#, r#","dim":"half""#, r#","merge":"x""#, r#","metadata":{"a":1}"#, r#","color":"gradient:x""#, r#","timeout":5"#] {
             assert!(item(extra).is_err(), "{extra}");
         }
         assert!(parse("not json").is_err());

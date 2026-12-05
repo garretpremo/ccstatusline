@@ -6,8 +6,8 @@
 
 use serde_json::Value;
 
-use crate::ansi::guard;
 use crate::json::{object, opt_object, opt_str, stringify, Object};
+use crate::jstext::trim;
 use crate::unsupported::{unsupported, Fast};
 
 /// A validated status payload.
@@ -47,7 +47,7 @@ impl Status {
     /// ```
     /// use ccstatusline_rust::status::Status;
     /// let status = Status::parse(r#"{"session_id":"abc","model":{"display_name":"Opus"}}"#).unwrap();
-    /// assert_eq!(status.session_id().unwrap(), Some("abc"));
+    /// assert_eq!(status.session_id(), Some("abc"));
     /// assert!(Status::parse("[]").is_err());
     /// ```
     pub fn parse(text: &str) -> Fast<Self> {
@@ -121,14 +121,6 @@ impl Status {
         Ok(Self { root })
     }
 
-    fn text(&self, key: &str) -> Fast<Option<&str>> {
-        let text = self.root.get(key).and_then(Value::as_str);
-        if let Some(text) = text {
-            guard(text, key)?;
-        }
-        Ok(text)
-    }
-
     /// The payload as the original pipes it to a custom command: re-serialized
     /// the way JavaScript would, with the terminal width added when known.
     pub fn command_input(&self, terminal_width: Option<usize>) -> String {
@@ -139,19 +131,19 @@ impl Status {
         stringify(&Value::Object(root))
     }
 
-    /// A top-level string as it arrived, for uses that never print it.
+    /// A top-level string.
     pub fn raw_text(&self, key: &str) -> Option<&str> {
         self.root.get(key).and_then(Value::as_str)
     }
 
     /// The session id.
-    pub fn session_id(&self) -> Fast<Option<&str>> {
-        self.text("session_id")
+    pub fn session_id(&self) -> Option<&str> {
+        self.raw_text("session_id")
     }
 
     /// The session's working directory.
-    pub fn cwd(&self) -> Fast<Option<&str>> {
-        self.text("cwd")
+    pub fn cwd(&self) -> Option<&str> {
+        self.raw_text("cwd")
     }
 
     /// Path of the session transcript. Not printed, so not guarded.
@@ -160,16 +152,12 @@ impl Status {
     }
 
     /// The model's display name, falling back to its id.
-    pub fn model_name(&self) -> Fast<Option<&str>> {
-        let name = match self.root.get("model") {
+    pub fn model_name(&self) -> Option<&str> {
+        match self.root.get("model") {
             Some(Value::String(name)) => Some(name.as_str()),
             Some(Value::Object(model)) => model.get("display_name").or_else(|| model.get("id")).and_then(Value::as_str),
             _ => None,
-        };
-        if let Some(name) = name {
-            guard(name, "model name")?;
         }
-        Ok(name)
     }
 
     /// The `effort` object's `level`: `None` when the payload does not report
@@ -183,9 +171,9 @@ impl Status {
     /// read a context size out of.
     pub fn has_model_identifier(&self) -> bool {
         match self.root.get("model") {
-            Some(Value::String(name)) => !name.trim().is_empty(),
+            Some(Value::String(name)) => !trim(name).is_empty(),
             Some(Value::Object(model)) => {
-                let trimmed = |key: &str| model.get(key).and_then(Value::as_str).map(str::trim);
+                let trimmed = |key: &str| model.get(key).and_then(Value::as_str).map(trim);
                 match (trimmed("id"), trimmed("display_name")) {
                     (Some(id), _) => !id.is_empty(),
                     (None, Some(name)) => !name.is_empty(),
@@ -221,15 +209,15 @@ mod tests {
                 "rate_limits":{"five_hour":{"used_percentage":12.5,"resets_at":1800000000},"seven_day_opus":null,"spend_limit":{"period":"month"}}}"#,
         )
         .unwrap();
-        assert_eq!(status.cwd().unwrap(), Some("/tmp/x"));
+        assert_eq!(status.cwd(), Some("/tmp/x"));
         assert_eq!(status.transcript_path(), Some("/t.jsonl"));
-        assert_eq!(status.model_name().unwrap(), Some("opus"));
+        assert_eq!(status.model_name(), Some("opus"));
         assert_eq!(status.section_number("context_window", "context_window_size"), Some(200000.0));
         assert_eq!(status.section_number("context_window", "used_percentage"), None);
         assert_eq!(status.section_number("missing", "x"), None);
         let by_id = Status::parse(r#"{"model":{"id":"claude-x"}}"#).unwrap();
-        assert_eq!(by_id.model_name().unwrap(), Some("claude-x"));
-        assert_eq!(Status::parse("{}").unwrap().model_name().unwrap(), None);
+        assert_eq!(by_id.model_name(), Some("claude-x"));
+        assert_eq!(Status::parse("{}").unwrap().model_name(), None);
     }
 
     #[test]
@@ -258,9 +246,5 @@ mod tests {
             assert!(Status::parse(payload).is_err(), "{payload}");
         }
         assert!(Status::parse(r#"{"hook_event_name":"Stop","session_id":"s"}"#).is_ok());
-        let odd = Status::parse(&format!(r#"{{"cwd":"/tmp/{}"}}"#, '\u{e9}')).unwrap();
-        assert!(odd.cwd().is_err());
-        let odd_model = Status::parse(&format!(r#"{{"model":"{}"}}"#, '\u{e9}')).unwrap();
-        assert!(odd_model.model_name().is_err());
     }
 }

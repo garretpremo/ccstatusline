@@ -21,6 +21,16 @@ pub fn trim(text: &str) -> &str {
     text.trim_matches(is_trimmed)
 }
 
+/// `String.prototype.trimStart`.
+pub fn trim_start(text: &str) -> &str {
+    text.trim_start_matches(is_trimmed)
+}
+
+/// `String.prototype.trimEnd`.
+pub fn trim_end(text: &str) -> &str {
+    text.trim_end_matches(is_trimmed)
+}
+
 /// `text.slice(0, units)`: the first `units` UTF-16 code units. `None` when
 /// the cut would fall inside a character, which only JavaScript can represent.
 ///

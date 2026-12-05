@@ -26,8 +26,8 @@ Separators, flex separators, `custom-text` and `custom-command`, plus `model`,
 
 ## What it hands to the original
 
-Any other widget type, Powerline mode, gradients, number-format overrides,
-non-ASCII text in paths, branch names or labels, a detached `HEAD`, a
+Any other widget type, Powerline mode, gradients, number-format overrides, a
+detached `HEAD`, a remote URL that needs a real URL parser, a
 repository whose own config defines filter drivers, a stale usage cache (the
 original refreshes it), settings older than version 4, and any command-line
 argument other than `--config <path>`.

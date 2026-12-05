@@ -37,7 +37,10 @@ pub struct Git {
 pub fn resolve_cwd(status: &Status) -> Option<&str> {
     let workspace = status.section("workspace");
     let from_workspace = |key: &str| workspace.and_then(|workspace| workspace.get(key)).and_then(serde_json::Value::as_str);
-    [status.raw_text("cwd"), from_workspace("current_dir"), from_workspace("project_dir")].into_iter().flatten().find(|candidate| !candidate.trim().is_empty())
+    [status.raw_text("cwd"), from_workspace("current_dir"), from_workspace("project_dir")]
+        .into_iter()
+        .flatten()
+        .find(|candidate| !crate::jstext::trim(candidate).is_empty())
 }
 
 impl Git {
@@ -173,10 +176,9 @@ fn execute(command: &str, cwd: Option<&str>) -> Fast<Option<String>> {
     let Some((0, bytes)) = run_git(&arguments, cwd) else {
         return Ok(None);
     };
-    let Ok(output) = String::from_utf8(bytes) else {
-        return unsupported("git output is not UTF-8");
-    };
-    let output = output.trim_end();
+    // Bytes that are not UTF-8 decode to U+FFFD, as Node decodes them.
+    let output = String::from_utf8_lossy(&bytes);
+    let output = crate::jstext::trim_end(&output);
     Ok((!output.is_empty()).then(|| output.to_string()))
 }
 

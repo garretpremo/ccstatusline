@@ -5,6 +5,7 @@ use crate::jsnum::parse_int;
 use crate::settings::Item;
 use crate::unsupported::Fast;
 use crate::uri::{encode_path, hyperlink};
+use crate::width::grapheme;
 
 const IDE_LINK_MODES: [&str; 3] = ["vscode", "cursor", "zed"];
 
@@ -46,8 +47,10 @@ fn fish_style(path: &str, home: &str) -> String {
             if index == 0 || index == parts.len() - 1 {
                 return *part;
             }
-            let hidden = part.starts_with('.') && part.len() > 1;
-            &part[..if hidden { 2 } else { 1 }]
+            // Whole graphemes, so an emoji or accented letter is not cut in half.
+            let first = grapheme(part);
+            let second = grapheme(&part[first.len()..]);
+            &part[..if first == "." { first.len() + second.len() } else { first.len() }]
         })
         .collect();
     let root_length = normalized.len() - normalized.trim_start_matches(is_path_separator).len();
@@ -83,7 +86,7 @@ fn is_plain_posix_path(path: &str) -> bool {
 
 /// Renders the widget.
 pub fn render(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
-    let Some(cwd) = context.status.cwd()?.filter(|cwd| !cwd.is_empty()) else {
+    let Some(cwd) = context.status.cwd().filter(|cwd| !cwd.is_empty()) else {
         return Ok(None);
     };
     let home = context.env.home.to_str().unwrap_or_default();

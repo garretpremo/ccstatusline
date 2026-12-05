@@ -127,7 +127,7 @@ pub fn number_to_string(value: f64) -> String {
 /// assert_eq!(parse_int("x"), None);
 /// ```
 pub fn parse_int(text: &str) -> Option<i64> {
-    let trimmed = text.trim_start();
+    let trimmed = crate::jstext::trim_start(text);
     let (negative, digits) = match trimmed.as_bytes().first() {
         Some(b'-') => (true, &trimmed[1..]),
         Some(b'+') => (false, &trimmed[1..]),
