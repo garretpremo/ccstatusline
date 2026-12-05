@@ -89,11 +89,10 @@ pub fn render(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
     let effort = match from_status(context.status) {
         FromStatus::Level(effort) => Some(effort),
         FromStatus::Default => None,
-        FromStatus::Unknown => {
-            // Declines when the transcript records an effort change.
-            context.analysis()?;
-            from_claude_settings(context)?
-        }
+        FromStatus::Unknown => match context.analysis()?.and_then(|analysis| analysis.effort.as_deref()).and_then(normalize) {
+            Some(effort) => Some(effort),
+            None => from_claude_settings(context)?,
+        },
     };
     let (text, level) = match &effort {
         None => ("default".to_string(), None),
@@ -164,13 +163,13 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_the_transcript_check_and_claude_settings() {
+    fn falls_back_to_the_transcript_and_claude_settings() {
         assert_eq!(render("", "{}").unwrap().unwrap(), "Thinking: default");
         assert_eq!(render("", r#"{"effort":{"level":""}}"#).unwrap().unwrap(), "Thinking: default");
         let changed =
             transcript_file("effort", &[r#"{"type":"user","message":{"content":"<local-command-stdout>Set effort level to high</local-command-stdout>"}}"#]);
-        assert!(render("", &format!(r#"{{"transcript_path":"{changed}"}}"#)).is_err());
-        assert!(render("", &format!(r#"{{"transcript_path":"{changed}","effort":{{"level":"low"}}}}"#)).is_ok());
+        assert_eq!(render("", &format!(r#"{{"transcript_path":"{changed}"}}"#)).unwrap().unwrap(), "Thinking: high");
+        assert_eq!(render("", &format!(r#"{{"transcript_path":"{changed}","effort":{{"level":"low"}}}}"#)).unwrap().unwrap(), "Thinking: low");
         std::fs::remove_file(&changed).unwrap();
 
         let home = std::env::temp_dir().join(format!("ccsl-rs-effort-home-{}", std::process::id()));

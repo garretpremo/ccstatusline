@@ -5,6 +5,7 @@
 //! line is parsed only when it can matter (it mentions `"usage"` or a
 //! compaction boundary) and parsing keeps only the fields that are read.
 
+pub mod effort;
 pub mod record;
 pub mod reference;
 pub mod time;
@@ -51,7 +52,7 @@ pub struct Compaction {
 pub struct Options {
     /// The span between the first and last timestamped record.
     pub session_duration: bool,
-    /// Whether an effort change is recorded (which this port leaves to the original).
+    /// The effort level the transcript last set.
     pub effort: bool,
 }
 
@@ -64,6 +65,8 @@ pub struct Analysis {
     pub compaction: Compaction,
     /// Session length such as `1hr 5m`, when asked for and known.
     pub session_duration: Option<String>,
+    /// The effort level last set by `/effort` or `/model`, as written, when asked for.
+    pub effort: Option<String>,
 }
 
 /// Which line parser a scan uses.
@@ -318,12 +321,13 @@ pub fn analyze(bytes: &[u8], options: Options, parser: Parser) -> Fast<Analysis>
     let mut tokens = TokenState::default();
     let mut compaction = Compaction::default();
     let mut span: Option<(i64, i64)> = None;
+    let mut effort_level = None;
     for line in lines {
         let Some(record) = parse_line(line, parser)? else {
             continue;
         };
-        if options.effort && record.message.as_ref().is_some_and(|message| message.effort_text.is_some()) {
-            return unsupported("transcript records an effort change");
+        if let Some(update) = record.message.as_ref().and_then(|message| message.effort_text.as_deref()).filter(|_| options.effort).and_then(effort::update) {
+            effort_level = update;
         }
         let has_usage = record.message.as_ref().is_some_and(|message| message.usage.is_some());
         let timestamp = if options.session_duration || has_usage { timestamp_ms(&record)? } else { None };
@@ -333,7 +337,7 @@ pub fn analyze(bytes: &[u8], options: Options, parser: Parser) -> Fast<Analysis>
             span = Some((span.map_or(timestamp, |(first, _)| first), timestamp));
         }
     }
-    Ok(Analysis { tokens: tokens.finish(), compaction, session_duration: span.map(|(first, last)| format_session_duration(first, last)) })
+    Ok(Analysis { tokens: tokens.finish(), compaction, session_duration: span.map(|(first, last)| format_session_duration(first, last)), effort: effort_level })
 }
 
 /// When the session's last real response was logged: the newest `assistant`
@@ -414,7 +418,12 @@ mod tests {
         let numeric_time = A1.replace("\"2026-01-01T00:00:10.000Z\"", "5");
         assert!(analyze(numeric_time.as_bytes(), Options::default(), Parser::Selective).is_err());
         let effort = r#"{"message":{"content":"<local-command-stdout>Set model to x"}}"#;
-        assert!(analyze(effort.as_bytes(), Options { session_duration: false, effort: true }, Parser::Selective).is_err());
+        assert_eq!(analyze(effort.as_bytes(), Options { session_duration: false, effort: true }, Parser::Selective).unwrap().effort, None);
+        let set = r#"{"message":{"content":"<local-command-stdout>Set effort level to xhigh"}}"#;
+        let both = format!("{set}\n{effort}\n{set}");
+        assert_eq!(analyze(both.as_bytes(), Options { session_duration: false, effort: true }, Parser::Selective).unwrap().effort.as_deref(), Some("xhigh"));
+        assert_eq!(analyze(both.as_bytes(), Options { session_duration: true, effort: true }, Parser::Reference).unwrap().effort.as_deref(), Some("xhigh"));
+        assert_eq!(analyze(both.as_bytes(), Options::default(), Parser::Selective).unwrap().effort, None);
         assert!(analyze(effort.as_bytes(), Options::default(), Parser::Selective).is_ok());
     }
 

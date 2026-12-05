@@ -290,6 +290,35 @@ def effort_cases():
                 cases.append(case(f'effort/{level_index}/{variant_index}/{settings_name}/level{color_level}', [[item('thinking-effort', **variant), sep(), text('after')]], payload=payload, files=files, settings={'colorLevel': color_level}))
     for override in ({'overrideForegroundColor': 'green'}, {'overrideBackgroundColor': 'bgRed'}, {'globalBold': True}):
         cases.append(case(f'effort/override/{sorted(override)}', [[item('thinking-effort', metadata={'levelColors': 'true', 'brackets': '()'}), sep(), text('after')]], payload={'effort': {'level': 'max'}}, settings=override))
+    out = '<local-command-stdout>'
+    contents = {
+        'effort-high': [out + 'Set effort level to high (was medium)</local-command-stdout>'],
+        'effort-upper': [out + 'Set effort level to XHIGH</local-command-stdout>'],
+        'effort-unknown': [out + 'Set effort level to turbo-2'],
+        'effort-too-short': [out + 'Set effort level to low', out + 'Set effort level to x'],
+        'effort-dash-boundary': [out + 'Set effort level to max-'],
+        'effort-underscore': [out + 'Set effort level to low', out + 'Set effort level to ab_cd'],
+        'effort-no-level': [out + 'Set effort level to low', out + 'Set effort level to  high'],
+        'effort-styled': ['  \x1b[1m' + out + 'Set effort level \x1b[0mto \x1b[32mmedium\x1b[0m\n'],
+        'effort-not-first': ['note: ' + out + 'Set effort level to high'],
+        'effort-other-case': [out + 'set effort level to high'],
+        'model-with': [out + 'Set model to Opus 5 with max effort</local-command-stdout>'],
+        'model-upper': [out + 'Set model to Opus WITH High EFFORT</LOCAL-COMMAND-STDOUT>  '],
+        'model-clears': [out + 'Set effort level to high', out + 'Set model to Sonnet</local-command-stdout>'],
+        'model-trailing-text': [out + 'Set effort level to high', out + 'Set model to Opus with low effort</local-command-stdout> done'],
+        'model-then-effort': [out + 'Set model to Opus with low effort</local-command-stdout>', out + 'Set effort level to medium'],
+        'model-two-words': [out + 'Set effort level to high', out + 'Set model to Opus with very high effort</local-command-stdout>'],
+        'model-bare': [out + 'Set model to with xhigh effort</local-command-stdout>'],
+        'model-multiline': [out + 'Set model to Opus\nand more with medium effort</local-command-stdout>'],
+        'list-content': [[{'type': 'text', 'text': out + 'Set effort level to high'}]],
+    }
+    for name, texts in contents.items():
+        records = [user(index * 10, content) for index, content in enumerate(texts)] + [assistant(100, 'm1', usage(5, 6))]
+        files = {'transcripts/e.jsonl': jsonl(records), '.claude/settings.json': {'effortLevel': 'medium'}}
+        line = [item('thinking-effort'), sep(), item('thinking-effort', id='colors', metadata={'levelColors': 'true', 'brackets': '[]'}), sep(), item('tokens-total'), sep(), item('session-clock')]
+        cases.append(case(f'effort/transcript/{name}', [line], payload={'transcript_path': '__HOME__/transcripts/e.jsonl'}, files=files))
+        cases.append(case(f'effort/transcript/{name}/payload-wins', [line[:1]], payload={'transcript_path': '__HOME__/transcripts/e.jsonl', 'effort': {'level': 'low'}}, files=files))
+        cases.append(case(f'effort/transcript/{name}/no-settings', [line[:1]], payload={'transcript_path': '__HOME__/transcripts/e.jsonl'}, files={'transcripts/e.jsonl': jsonl(records)}))
     cases.append(case('effort/claude-config-dir', [[item('thinking-effort')]], files={'alt/settings.json': {'effortLevel': 'low'}}, env={'CLAUDE_CONFIG_DIR': '__HOME__/alt'}))
     cases.append(case('effort/broken-claude-settings', [[item('thinking-effort')]], files={'.claude/settings.json': {'content': '{broken'}}))
     return cases
