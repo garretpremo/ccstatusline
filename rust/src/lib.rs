@@ -28,6 +28,9 @@ pub mod unsupported;
 pub mod uri;
 pub mod usage;
 pub mod widgets;
+pub mod width;
+#[allow(missing_docs)]
+pub mod width_tables;
 
 use std::path::PathBuf;
 

@@ -160,6 +160,7 @@ def main() -> int:
             declined_reasons[result['reason']] = declined_reasons.get(result['reason'], 0) + 1
             if arguments.show_declined:
                 print(f"declined {result['name']}: {result['reason']}")
+    print('reference: ccstatusline 2.2.34 on node', subprocess.run(['node', '--version'], capture_output=True, text=True).stdout.strip())
     print(f"cases={len(results)} pass={counts['pass']} declined={counts['declined']} mismatch={counts['MISMATCH']} (passing with blank output: {blank}, with non-zero exit: {failed})")
     for reason, count in sorted(declined_reasons.items(), key=lambda entry: -entry[1])[:15]:
         print(f'  declined x{count}: {reason}')

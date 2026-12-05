@@ -27,14 +27,13 @@ Separators, flex separators, `custom-text` and `custom-command`, plus `model`,
 ## What it hands to the original
 
 Any other widget type, Powerline mode, gradients, number-format overrides,
-non-ASCII text in paths, branch names, labels or command output, a detached `HEAD`, a
+non-ASCII text in paths, branch names or labels, a detached `HEAD`, a
 repository whose own config defines filter drivers, a stale usage cache (the
 original refreshes it), settings older than version 4, and any command-line
 argument other than `--config <path>`.
 
 Custom commands run after every other widget has rendered, so a render that
-is handed over rarely runs one twice. Output only the original can measure
-still does: the command has run by the time that is known.
+is handed over rarely runs one twice.
 
 ## Environment
 
@@ -52,3 +51,10 @@ npm pack ccstatusline@2.2.34 && mkdir -p legacy-dist && tar xzf ccstatusline-2.2
 python3 parity/parity.py
 python3 bench/bench.py <settings.json> <repo dir> <transcript.jsonl> --binary rust=target/release/ccstatusline-rs
 ```
+
+The reference is ccstatusline 2.2.34 on Node 24.13 (Unicode 16.0). Text width
+depends on that Unicode version: `src/width_tables.rs` and
+`tests/data/width.tsv` are generated from the original's own code by
+`node tools/gen-width.cjs legacy-dist/package/dist/ccstatusline-*.js src/width_tables.rs tests/data/width.tsv`
+(name the bundle that holds `string-width`), and need regenerating when
+either changes.

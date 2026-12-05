@@ -572,6 +572,30 @@ EOF'''
     cases.append(case('command/cache/wrong-version', [[command('echo fresh'), sep(), command(SHOW_CACHE, id='c')]], settings=ttl, setup=seeded.replace('"version":1', '"version":2'), width='3000'))
     cases.append({**case('command-cache/shared', [[command('date +%s%N')]], settings=ttl), 'shared_cache': True})
     cases.append({**case('command-cache/shared-failure', [[command('date +%s%N; exit 3'), sep(), command('date +%s%N', id='b', timeout=4000)]], settings=ttl), 'shared_cache': True})
+    # Text only the Unicode tables can measure, end to end: sanitising, padding, flexible space and the final cut.
+    def u(*parts):
+        return ''.join(part if isinstance(part, str) else chr(part) for part in parts)
+
+    texts = {
+        'cjk': u(0x4e2d, 0x6587, ' wide ', 0xff21, ' ', 0xac00, 0x3042, ' end'),
+        'emoji': u(0x1f600, ' ', 0x2764, 0xfe0f, ' ', 0xa9, ' ', 0x1f44d, 0x1f3fd, ' ', 0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f466, ' ', 0x1f1fa, 0x1f1f8, ' 1', 0xfe0f, 0x20e3, ' ', 0x261d, ' ', 0x2600, ' z'),
+        'flags': u(0x1f1fa, 0x1f1f8, 0x1f1ff, 0x1f1ff, 0x1f1e6, ' ', 0x1f3f4, 0xe0067, 0xe0062, 0xe007f, ' ', 0x1f1e9),
+        'combining': u('e', 0x301, 'a', 0x308, 0x20d0, ' ', 0x915, 0x94d, 0x200d, 0x937, ' ', 0xe01, 0xe31, 0xe33, ' ', 0x1100, 0x1161, 0x11a8, ' ', 0x301, 'x'),
+        'zero-width': u('a', 0x200b, 'b', 0xfeff, 'c', 0xad, 'd', 0x2060, 'e', 0x200d, 'f', 0x200e),
+        'icons': u(0xf101, ' one ', 0xe0b0, ' two ', 0xf0001, ' three', 0xe0a0, '  four ', 0xf8ff, ' '),
+        'spaces': u('a  b', 0xa0, 'c', 0x2002, 'd', 0x3000, 'e'),
+        'trimmed': u(0xfeff, 0x3000, ' text ', 0x85, 0x2028, 0xa0),
+        'only-zero-width': u(0x200b, 0xfeff),
+        'narrow-pictographs': u(0x2122, 0xa9, 0xae, 0x2194, 0x2640, 0x26a0, 0x2b50, 0x23e9, 0x1f170, 0x24c2),
+        'ambiguous': u(0xa1, 0x2500, 0x2591, 0x3b1, 0x44f, 0x2014, 0x2026, 0xff71, 0xfffd, 0x10000, 0x1f100),
+    }
+    show = "jq -rj .t"
+    for name, value in texts.items():
+        line = [command(show), sep(), command(show, id='cut', maxWidth=5), sep(), command(show, id='keep', preserveColors=True, maxWidth=7, backgroundColor='bgBlue'), flex(), text('|end')]
+        for width in ('12', '24', '40', '120'):
+            cases.append(case(f'command/text/{name}/width{width}', [line], payload={'t': value}, width=width))
+        cases.append(case(f'command/text/{name}/padding', [line, [command(show, id='alone')]], payload={'t': value}, width='60', settings={'defaultPadding': ' ', 'defaultSeparator': '|'}))
+        cases.append(no_terminal(f'command/text/{name}/no-terminal', [line], payload={'t': value}))
     return cases
 
 

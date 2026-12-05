@@ -34,7 +34,7 @@ pub fn render(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
         return Ok(None);
     }
     let truncated = match item.max_width.filter(|max_width| *max_width > 0.0) {
-        Some(max_width) => truncate(&output, max_width, true)?,
+        Some(max_width) => truncate(&output, max_width, true),
         None => return Ok(Some(output)),
     };
     // A cut can drop the command's own trailing reset, so close what it left open.

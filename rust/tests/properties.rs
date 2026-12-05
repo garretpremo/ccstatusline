@@ -12,6 +12,31 @@ use serde_json::{json, Value};
 /// `Number.prototype.toFixed` results computed by Node, one `value<TAB>digits<TAB>expected` per line.
 const TO_FIXED_GOLDEN: &str = include_str!("data/to_fixed.tsv");
 
+fn unhex(hex: &str) -> String {
+    let bytes = (0..hex.len()).step_by(2).map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap()).collect();
+    String::from_utf8(bytes).unwrap()
+}
+
+/// Widths and cuts computed by the original's own code, one `W<TAB>text<TAB>width`
+/// or `T<TAB>text<TAB>max width<TAB>ellipsis<TAB>result` per line, text in hex.
+/// `CCSTATUSLINE_RS_WIDTH_VECTORS` names another file of them to check instead.
+#[test]
+fn widths_and_cuts_match_the_original_on_recorded_vectors() {
+    let mut checked = 0;
+    let vectors = std::env::var("CCSTATUSLINE_RS_WIDTH_VECTORS")
+        .map_or_else(|_| include_str!("data/width.tsv").to_string(), |path| std::fs::read_to_string(path).unwrap());
+    for line in vectors.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let text = unhex(fields[1]);
+        match fields[0] {
+            "W" => assert_eq!(visible_width(&text), fields[2].parse::<usize>().unwrap(), "width of {text:?}"),
+            _ => assert_eq!(truncate(&text, fields[2].parse().unwrap(), fields[3] == "1"), unhex(fields[4]), "{text:?} cut to {}", fields[2]),
+        }
+        checked += 1;
+    }
+    assert!(checked > 12000);
+}
+
 #[test]
 fn number_to_string_matches_node_on_recorded_vectors() {
     let mut checked = 0;
@@ -130,12 +155,12 @@ fn transcript_line() -> impl Strategy<Value = String> {
 proptest! {
     #[test]
     fn truncation_never_exceeds_the_width(text in styled_text(), width in 0usize..40) {
-        let cut = truncate(&text, width as f64, true).unwrap();
-        prop_assert!(visible_width(&cut).unwrap() <= width);
-        if visible_width(&text).unwrap() <= width && width > 0 {
+        let cut = truncate(&text, width as f64, true);
+        prop_assert!(visible_width(&cut) <= width);
+        if visible_width(&text) <= width && width > 0 {
             prop_assert_eq!(&cut, &text);
         }
-        let plain_cut = truncate(&text, width as f64, false).unwrap();
+        let plain_cut = truncate(&text, width as f64, false);
         prop_assert!(visible_text(&text).starts_with(&visible_text(&plain_cut)));
     }
 

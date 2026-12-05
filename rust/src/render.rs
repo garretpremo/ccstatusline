@@ -4,6 +4,7 @@
 
 use crate::ansi::{replace_spaces_for_output, restore_style_after_resets, sanitize, strip_sgr, truncate, visible_text, visible_width};
 use crate::color::{ansi_code, apply, chalk_gray, chalk_reset, Dim, Style};
+use crate::jstext::trim;
 use crate::settings::{Item, Merge, PaddingSide, Settings};
 use crate::unsupported::Fast;
 use crate::widgets::{check_item, colors_only_its_runs, default_color, preserves_colors, render, Context};
@@ -143,9 +144,9 @@ fn separator_anchor(items: &[Item], contents: &[String], index: usize, settings:
 /// A widget's text when it carries its own colors: cut to the item's width,
 /// stripped of those colors under a global foreground, and with the item's
 /// background, bold and dim put back after each reset the text makes.
-fn preserved_text(item: &Item, content: &str, settings: &Settings) -> Fast<String> {
+fn preserved_text(item: &Item, content: &str, settings: &Settings) -> String {
     let mut text = match item.max_width.filter(|max_width| *max_width > 0.0) {
-        Some(max_width) if visible_width(content)? as f64 > max_width => truncate(content, max_width, false)?,
+        Some(max_width) if visible_width(content) as f64 > max_width => truncate(content, max_width, false),
         _ => content.to_string(),
     };
     if settings.override_foreground.is_some() {
@@ -153,10 +154,10 @@ fn preserved_text(item: &Item, content: &str, settings: &Settings) -> Fast<Strin
     }
     let background =
         settings.override_background.as_deref().or(item.background.as_deref()).map(|spec| ansi_code(spec, settings.level, true)).unwrap_or_default();
-    Ok(restore_style_after_resets(&text, &background, settings.global_bold || item.bold, item.dim == Dim::On))
+    restore_style_after_resets(&text, &background, settings.global_bold || item.bold, item.dim == Dim::On)
 }
 
-fn build_elements<'a>(items: &'a [Item], contents: &[String], settings: &Settings) -> Fast<Vec<Element<'a>>> {
+fn build_elements<'a>(items: &'a [Item], contents: &[String], settings: &Settings) -> Vec<Element<'a>> {
     let mut elements: Vec<Element<'a>> = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         if item.kind == "separator" {
@@ -207,7 +208,7 @@ fn build_elements<'a>(items: &'a [Item], contents: &[String], settings: &Setting
         };
         // A global foreground override owns the foreground: the widget's own runs lose their colors.
         let text = if keeps_colors {
-            preserved_text(item, &contents[index], settings)?
+            preserved_text(item, &contents[index], settings)
         } else if colors_own_runs && settings.override_foreground.is_some() {
             strip_sgr(&contents[index])
         } else {
@@ -220,7 +221,7 @@ fn build_elements<'a>(items: &'a [Item], contents: &[String], settings: &Setting
             merges_with_next: item.merge != Merge::No && !merge_ends_at_empty_widget(items, contents, index),
         });
     }
-    Ok(elements)
+    elements
 }
 
 /// Adds the default separator and padding around each element. A flex
@@ -289,16 +290,16 @@ fn finish_elements(elements: &[Element<'_>], settings: &Settings) -> Vec<Option<
 }
 
 /// Joins the finished elements, spreading the free width over the flex separators.
-fn join_with_flex(finished: &[Option<String>], width: Option<usize>, settings: &Settings) -> Fast<String> {
+fn join_with_flex(finished: &[Option<String>], width: Option<usize>, settings: &Settings) -> String {
     let has_flex = finished.iter().any(Option::is_none);
     let Some(width) = width.filter(|_| has_flex) else {
         let fallback = chalk_gray(" | ", settings.level);
-        return Ok(finished.iter().map(|element| element.as_deref().unwrap_or(&fallback)).collect());
+        return finished.iter().map(|element| element.as_deref().unwrap_or(&fallback)).collect();
     };
     let parts: Vec<String> = finished.split(Option::is_none).map(|part| part.iter().flatten().map(String::as_str).collect()).collect();
     let mut content_width = 0;
     for part in &parts {
-        content_width += visible_width(part)?;
+        content_width += visible_width(part);
     }
     let flex_count = parts.len() - 1;
     let free = width.saturating_sub(content_width);
@@ -309,14 +310,14 @@ fn join_with_flex(finished: &[Option<String>], width: Option<usize>, settings: &
             line.push_str(&" ".repeat(free / flex_count + usize::from(index < free % flex_count)));
         }
     }
-    Ok(line)
+    line
 }
 
 /// Renders one line of items from their already-rendered contents.
-fn render_line(items: &[Item], contents: &[String], settings: &Settings, width: Option<usize>) -> Fast<String> {
-    let mut elements = build_elements(items, contents, settings)?;
+fn render_line(items: &[Item], contents: &[String], settings: &Settings, width: Option<usize>) -> String {
+    let mut elements = build_elements(items, contents, settings);
     if elements.is_empty() {
-        return Ok(String::new());
+        return String::new();
     }
     while elements.last().is_some_and(|last| last.kind == Kind::Separator) {
         elements.pop();
@@ -333,10 +334,10 @@ fn render_line(items: &[Item], contents: &[String], settings: &Settings, width: 
             }
         }
     }
-    let line = join_with_flex(&finish_elements(&elements, settings), width, settings)?;
+    let line = join_with_flex(&finish_elements(&elements, settings), width, settings);
     match width {
-        Some(width) if visible_width(&line)? > width => truncate(&line, width as f64, true),
-        _ => Ok(line),
+        Some(width) if visible_width(&line) > width => truncate(&line, width as f64, true),
+        _ => line,
     }
 }
 
@@ -375,10 +376,10 @@ pub fn render_lines(context: &Context<'_>) -> Fast<String> {
         if items.is_empty() {
             continue;
         }
-        let line = render_line(items, contents, settings, width)?;
-        if !visible_text(&line).trim().is_empty() {
+        let line = render_line(items, contents, settings, width);
+        if !trim(&visible_text(&line)).is_empty() {
             output.push_str("\x1b[0m");
-            output.push_str(&replace_spaces_for_output(&line));
+            output.push_str(&replace_spaces_for_output(&sanitize(&line)));
             output.push('\n');
         }
     }

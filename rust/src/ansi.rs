@@ -8,6 +8,7 @@
 
 use crate::jsnum::parse_int;
 use crate::unsupported::{unsupported, Fast};
+use crate::width::{cluster, cluster_width, text_width};
 
 const ESC: char = '\x1b';
 const BEL: char = '\x07';
@@ -36,19 +37,6 @@ pub fn guard(text: &str, what: &str) -> Fast<()> {
     match text.chars().find(|character| !is_measurable(*character)) {
         Some(character) => unsupported(format!("{what} holds U+{:04X}", character as u32)),
         None => Ok(()),
-    }
-}
-
-/// Columns a character takes: a tab counts as the one space it is printed
-/// as, other control characters as nothing. `None` when only the original
-/// can measure it.
-fn char_width(character: char) -> Option<usize> {
-    if is_measurable(character) || character == '\t' {
-        Some(1)
-    } else if character.is_control() {
-        Some(0)
-    } else {
-        None
     }
 }
 
@@ -192,17 +180,10 @@ pub fn visible_text(text: &str) -> String {
 ///
 /// ```
 /// use ccstatusline_rust::ansi::visible_width;
-/// assert_eq!(visible_width("\x1b[1mab\x1b[22m c").unwrap(), 4);
+/// assert_eq!(visible_width("\x1b[1mab\x1b[22m c"), 4);
 /// ```
-pub fn visible_width(text: &str) -> Fast<usize> {
-    let mut width = 0;
-    for character in visible_text(text).chars() {
-        match char_width(character) {
-            Some(columns) => width += columns,
-            None => return unsupported(format!("rendered text holds U+{:04X}", character as u32)),
-        }
-    }
-    Ok(width)
+pub fn visible_width(text: &str) -> usize {
+    text_width(&visible_text(text))
 }
 
 /// Cuts a styled line to `max_width` columns, ending it with `...` when
@@ -210,20 +191,20 @@ pub fn visible_width(text: &str) -> Fast<usize> {
 ///
 /// ```
 /// use ccstatusline_rust::ansi::truncate;
-/// assert_eq!(truncate("\x1b[31mabcdef\x1b[39m", 5.0, true).unwrap(), "\x1b[31mab...");
-/// assert_eq!(truncate("abc", 5.0, true).unwrap(), "abc");
-/// assert_eq!(truncate("abcdef", 2.0, true).unwrap(), "..");
+/// assert_eq!(truncate("\x1b[31mabcdef\x1b[39m", 5.0, true), "\x1b[31mab...");
+/// assert_eq!(truncate("abc", 5.0, true), "abc");
+/// assert_eq!(truncate("abcdef", 2.0, true), "..");
 /// ```
-pub fn truncate(text: &str, max_width: f64, ellipsis: bool) -> Fast<String> {
+pub fn truncate(text: &str, max_width: f64, ellipsis: bool) -> String {
     if max_width <= 0.0 {
-        return Ok(String::new());
+        return String::new();
     }
-    if visible_width(text)? as f64 <= max_width {
-        return Ok(text.to_string());
+    if visible_width(text) as f64 <= max_width {
+        return text.to_string();
     }
     let ellipsis_width = if ellipsis { 3.0 } else { 0.0 };
     if ellipsis && max_width <= ellipsis_width {
-        return Ok(".".repeat(max_width as usize));
+        return ".".repeat(max_width as usize);
     }
 
     let target = (max_width - ellipsis_width).max(0.0);
@@ -232,31 +213,54 @@ pub fn truncate(text: &str, max_width: f64, ellipsis: bool) -> Fast<String> {
     let mut index = 0;
     let mut open_link = None;
     let mut cut = false;
+    // Copies the escape sequence at `index`, if there is one, tracking the open hyperlink.
+    let mut copy_escape = |index: &mut usize, output: &mut String| {
+        let Some(escape) = parse_escape(text, *index) else {
+            return false;
+        };
+        output.push_str(escape.sequence);
+        *index += escape.sequence.len();
+        open_link = match escape.link {
+            Some(Link::Open(terminator)) => Some(terminator),
+            Some(Link::Close) => None,
+            None => open_link,
+        };
+        true
+    };
+    // Clusters are found in the text without its escapes, as the width is:
+    // one that straddles an escape must not be measured as two.
+    let visible = visible_text(text);
+    let mut visible_index = 0;
     while index < text.len() {
-        if let Some(escape) = parse_escape(text, index) {
-            output.push_str(escape.sequence);
-            index += escape.sequence.len();
-            open_link = match escape.link {
-                Some(Link::Open(terminator)) => Some(terminator),
-                Some(Link::Close) => None,
-                None => open_link,
-            };
+        if copy_escape(&mut index, &mut output) {
             continue;
         }
-        let Some(character) = text[index..].chars().next() else {
+        let cluster = cluster(&visible[visible_index..]);
+        if cluster.is_empty() {
             break;
-        };
-        let columns = char_width(character).unwrap_or(0);
+        }
+        let columns = cluster_width(cluster);
         if (width + columns) as f64 > target {
             cut = true;
             break;
         }
-        output.push(character);
-        index += character.len_utf8();
+        let mut remaining = cluster.chars().count();
+        while remaining > 0 && index < text.len() {
+            if copy_escape(&mut index, &mut output) {
+                continue;
+            }
+            let Some(character) = text[index..].chars().next() else {
+                break;
+            };
+            output.push(character);
+            index += character.len_utf8();
+            remaining -= 1;
+        }
         width += columns;
+        visible_index += cluster.len();
     }
     if !cut {
-        return Ok(text.to_string());
+        return text.to_string();
     }
     match open_link {
         Some(Terminator::Bel) => output.push_str("\x1b]8;;\x07"),
@@ -266,7 +270,7 @@ pub fn truncate(text: &str, max_width: f64, ellipsis: bool) -> Fast<String> {
     if ellipsis {
         output.push_str("...");
     }
-    Ok(output)
+    output
 }
 
 /// Length of the color code at the start of `text`: `ESC [` or the 8-bit
@@ -514,9 +518,45 @@ pub fn sanitize(text: &str) -> String {
     result
 }
 
-/// Swaps spaces for no-break spaces, which editors such as VS Code do not trim.
+/// A Nerd Font icon: a Private Use Area character other than the Powerline
+/// separators, which are drawn one cell wide.
+fn is_icon(character: char) -> bool {
+    matches!(character, '\u{e000}'..='\u{e0af}' | '\u{e0d8}'..='\u{f8ff}' | '\u{f0000}'..='\u{ffffd}' | '\u{100000}'..='\u{10fffd}')
+}
+
+/// Length of the hyperlink sequence at the start of `text`, as the output
+/// pass reads one: OSC 8, anything but BEL or ESC, then BEL or `ESC \`.
+fn output_link_length(text: &str) -> Option<usize> {
+    let body = text.strip_prefix("\x1b]8;")?;
+    let end = body.find([BEL, ESC])?;
+    let terminator = if body[end..].starts_with(BEL) { 1 } else { body[end..].starts_with("\x1b\\").then_some(2)? };
+    Some(text.len() - body.len() + end + terminator)
+}
+
+/// Swaps spaces for characters editors such as VS Code do not trim: a
+/// no-break space, or an en space right after an icon (color codes and
+/// hyperlinks aside), which terminals need to draw the icon two cells wide.
 pub fn replace_spaces_for_output(text: &str) -> String {
-    text.replace(' ', "\u{a0}")
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(character) = rest.chars().next() {
+        let mut end = character.len_utf8();
+        if is_icon(character) {
+            while let Some(length) = sgr_length(&rest[end..]).filter(|_| rest[end..].starts_with(ESC)).or_else(|| output_link_length(&rest[end..])) {
+                end += length;
+            }
+            if rest[end..].starts_with(' ') {
+                result.push_str(&rest[..end]);
+                result.push('\u{2002}');
+                rest = &rest[end + 1..];
+                continue;
+            }
+            end = character.len_utf8();
+        }
+        result.push(if character == ' ' { '\u{a0}' } else { character });
+        rest = &rest[end..];
+    }
+    result
 }
 
 #[cfg(test)]
@@ -526,17 +566,17 @@ mod tests {
     #[test]
     fn truncate_closes_an_open_hyperlink_the_way_it_was_opened() {
         let line = "\x1b]8;;http://example.com\x1b\\abcdefgh\x1b]8;;\x1b\\";
-        assert_eq!(truncate(line, 6.0, true).unwrap(), "\x1b]8;;http://example.com\x1b\\abc\x1b]8;;\x1b\\...");
-        assert_eq!(truncate("\x1b]8;;http://x\x07abcdefgh", 6.0, true).unwrap(), "\x1b]8;;http://x\x07abc\x1b]8;;\x07...");
+        assert_eq!(truncate(line, 6.0, true), "\x1b]8;;http://example.com\x1b\\abc\x1b]8;;\x1b\\...");
+        assert_eq!(truncate("\x1b]8;;http://x\x07abcdefgh", 6.0, true), "\x1b]8;;http://x\x07abc\x1b]8;;\x07...");
     }
 
     #[test]
     fn truncate_without_ellipsis_fractional_and_zero_width() {
-        assert_eq!(truncate("abcdef", 3.0, false).unwrap(), "abc");
-        assert_eq!(truncate("abcdef", 0.0, true).unwrap(), "");
-        assert_eq!(truncate("abcdef", 2.9, true).unwrap(), "..");
-        assert_eq!(truncate("abcdef", 4.5, true).unwrap(), "a...");
-        assert_eq!(truncate("a\x1b[0m\nb", 9.0, true).unwrap(), "a\x1b[0m\nb");
+        assert_eq!(truncate("abcdef", 3.0, false), "abc");
+        assert_eq!(truncate("abcdef", 0.0, true), "");
+        assert_eq!(truncate("abcdef", 2.9, true), "..");
+        assert_eq!(truncate("abcdef", 4.5, true), "a...");
+        assert_eq!(truncate("a\x1b[0m\nb", 9.0, true), "a\x1b[0m\nb");
     }
 
     #[test]
@@ -554,11 +594,13 @@ mod tests {
     }
 
     #[test]
-    fn width_counts_controls_as_nothing_and_declines_the_rest() {
-        assert!(visible_width("\u{4e2d}").is_err());
-        assert_eq!(visible_width("\u{2593}\u{2591}").unwrap(), 2);
-        assert_eq!(visible_width("a\tb\nc\x07\u{7f}").unwrap(), 4);
+    fn width_counts_controls_as_nothing_and_wide_text_as_two() {
+        assert_eq!(visible_width("\u{4e2d}"), 2);
+        assert_eq!(visible_width("\u{2593}\u{2591}"), 2);
+        assert_eq!(visible_width("a\tb\nc\x07\u{7f}"), 4);
         assert_eq!(replace_spaces_for_output("a b"), "a\u{a0}b");
+        assert_eq!(replace_spaces_for_output("\u{f101} a \u{e0b0} b"), "\u{f101}\u{2002}a\u{a0}\u{e0b0}\u{a0}b");
+        assert_eq!(replace_spaces_for_output("\u{f101}\x1b[0m\x1b]8;;x\x07 a"), "\u{f101}\x1b[0m\x1b]8;;x\x07\u{2002}a");
     }
 
     #[test]
