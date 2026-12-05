@@ -135,7 +135,7 @@ fn requirements(settings: &Settings) -> (Vec<Requirement>, bool) {
     (requirements, reads_limit)
 }
 
-fn fingerprint(token: &str) -> String {
+pub(crate) fn fingerprint(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
     digest.iter().take(8).map(|byte| format!("{byte:02x}")).collect()
 }

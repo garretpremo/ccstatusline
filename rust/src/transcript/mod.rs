@@ -340,6 +340,28 @@ pub fn analyze(bytes: &[u8], options: Options, parser: Parser) -> Fast<Analysis>
     Ok(Analysis { tokens: tokens.finish(), compaction, session_duration: span.map(|(first, last)| format_session_duration(first, last)), effort: effort_level })
 }
 
+/// When each response that counts as activity in a 5-hour block was logged:
+/// rows of the main conversation with token counts, other than rejected requests.
+pub fn activity_timestamps(bytes: &[u8]) -> Fast<Vec<i64>> {
+    let mut timestamps = Vec::new();
+    for line in lines_with(bytes, &[b"\"usage\""]) {
+        let Some(record) = parse_line(line, Parser::Selective)? else {
+            continue;
+        };
+        let has_counts = record.message.as_ref().and_then(|message| message.usage).is_some_and(|usage| usage.has_counts);
+        if !has_counts || record.is_sidechain || record.is_api_error_exact {
+            continue;
+        }
+        if let Timestamp::Text(text) = &record.timestamp {
+            match time::parse_iso_utc_ms(text) {
+                Some(timestamp) => timestamps.push(timestamp),
+                None => return unsupported("transcript timestamp in an unexpected form"),
+            }
+        }
+    }
+    Ok(timestamps)
+}
+
 /// When the session's last real response was logged: the newest `assistant`
 /// record that is neither an API error nor synthetic and carries a timestamp.
 pub fn last_response_ms(bytes: &[u8]) -> Fast<Option<i64>> {

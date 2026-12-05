@@ -3,6 +3,7 @@
 
 use super::context_bar::bar_with_cursor;
 use super::{labeled, Context};
+use crate::blocks::BLOCK_MS;
 use crate::jsnum::to_fixed;
 use crate::settings::Item;
 use crate::unsupported::{unsupported, Fast};
@@ -60,8 +61,15 @@ pub fn percent(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
             let window = window(reset_ms, context.env.now_ms, duration_ms);
             Some(if inverted { 100.0 - window.elapsed_percent } else { window.elapsed_percent })
         }
-        // Without a reset time the original looks for the 5-hour block in every transcript.
-        (true, None) if is_session => return unsupported("session window from transcript blocks"),
+        // Without a reset time the session's window is the 5-hour block its transcripts show.
+        (true, None) if is_session => context.block_start()?.map(|start| {
+            let window = window(start + BLOCK_MS, context.env.now_ms, duration_ms);
+            if inverted {
+                100.0 - window.elapsed_percent
+            } else {
+                window.elapsed_percent
+            }
+        }),
         (true, None) => None,
     };
     let value = usage_bar(item, shown, cursor).unwrap_or_else(|| format!("{}%", to_fixed(shown, 1)));
@@ -97,9 +105,14 @@ pub fn reset_timer(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
     if !is_at_session_limit(usage, context.status) && item.hides("under-limit") {
         return Ok(None);
     }
-    let Some(reset_ms) = usage.and_then(|usage| usage.session_reset_ms) else {
-        // Without a reset time the original looks for the 5-hour block in every transcript.
-        return unsupported("session window from transcript blocks");
+    let reported = usage.and_then(|usage| usage.session_reset_ms);
+    // Without a reset time the window is the 5-hour block the transcripts show.
+    let Some(reset_ms) = reported.map_or_else(|| context.block_start().map(|start| start.map(|start| start + BLOCK_MS)), |reset| Ok(Some(reset)))? else {
+        if item.hides("no-data") {
+            return Ok(None);
+        }
+        let label = if usage_bar(item, 0.0, None).is_some() { "Reset " } else { "Reset: " };
+        return Ok(Some(labeled(item, label, "[Loading]")));
     };
     let window = window(reset_ms, context.env.now_ms, FIVE_HOURS_MS);
     let percent = if item.flag("invert") { 100.0 - window.elapsed_percent } else { window.elapsed_percent };

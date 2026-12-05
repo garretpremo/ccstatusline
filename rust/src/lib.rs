@@ -10,6 +10,7 @@
 #![warn(missing_docs)]
 
 pub mod ansi;
+pub mod blocks;
 pub mod claude;
 pub mod color;
 pub mod command;

@@ -31,6 +31,7 @@ pub struct Shared {
     usage: OnceCell<Fast<Option<crate::usage::Usage>>>,
     /// Custom command results already obtained.
     pub commands: crate::command::Memory,
+    block_start: OnceCell<Fast<Option<i64>>>,
 }
 
 /// What a widget can read while rendering.
@@ -73,6 +74,11 @@ impl<'a> Context<'a> {
             crate::usage::resolve(self.status, self.settings, self.env, last_response)
         });
         usage.as_ref().map(Option::as_ref).map_err(Clone::clone)
+    }
+
+    /// The start of the current 5-hour block, from every recent transcript.
+    pub fn block_start(&self) -> Fast<Option<i64>> {
+        self.shared.block_start.get_or_init(|| crate::blocks::block_start(self.env)).clone()
     }
 
     /// The transcript scan, when the payload names a transcript.

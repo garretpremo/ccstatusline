@@ -34,6 +34,7 @@ pub fn parse_reference(line: &str) -> Result<Record, serde_json::Error> {
                 output: clamp(number(usage, "output_tokens")),
                 creation: clamp(number(usage, "cache_creation_input_tokens")),
                 read: clamp(number(usage, "cache_read_input_tokens")),
+                has_counts: number(usage, "input_tokens").is_some() && number(usage, "output_tokens").is_some(),
             },
             None => Usage::default(),
         }),

@@ -50,6 +50,8 @@ pub struct Usage {
     pub creation: f64,
     /// `cache_read_input_tokens`
     pub read: f64,
+    /// Whether `input_tokens` and `output_tokens` are both numbers.
+    pub has_counts: bool,
 }
 
 /// The `message` object of a record.
@@ -437,7 +439,13 @@ impl<'de> Visitor<'de> for UsageReader<'_> {
             };
             raw[slot] = entries.next_value::<Loose>()?.number();
         }
-        Ok(Some(Usage { input: clamp(raw[0]), output: clamp(raw[1]), creation: clamp(raw[2]), read: clamp(raw[3]) }))
+        Ok(Some(Usage {
+            input: clamp(raw[0]),
+            output: clamp(raw[1]),
+            creation: clamp(raw[2]),
+            read: clamp(raw[3]),
+            has_counts: raw[0].is_some() && raw[1].is_some(),
+        }))
     }
 }
 

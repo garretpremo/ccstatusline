@@ -697,8 +697,77 @@ def unicode_cases():
     return cases
 
 
+def block_cases():
+    """The 5-hour block read from every transcript, when no reset time is reported."""
+    cases = []
+    now_s = NOW_MS // 1000 - 1_796_230_000  # ts() counts from a base 10,000 s before now
+
+    def rows(*seconds_ago, **extra):
+        return jsonl([assistant(now_s - ago, f'm{index}', usage(1, 2), **extra) for index, ago in enumerate(seconds_ago)])
+
+    def transcript(path, content, age_s=0):
+        return {f'.claude/projects/{path}': {'content': content, 'age_s': age_s}}
+
+    hour = 3600
+    trees = {
+        'none': {},
+        'empty-projects': transcript('p/readme.txt', 'x'),
+        'recent': transcript('p/a.jsonl', rows(40 * 60, 30, 10)),
+        'on-the-hour': transcript('p/a.jsonl', rows(NOW_MS // 1000 % hour, 5)),
+        'long-session': transcript('p/a.jsonl', rows(*range(9 * hour, 0, -1500))),
+        'gap-then-work': transcript('p/a.jsonl', rows(9 * hour, 8 * hour + 5, 2 * hour + 100, 60)),
+        'gap-exactly-five-hours': transcript('p/a.jsonl', rows(7 * hour, 2 * hour, 60)),
+        'gap-just-under': transcript('p/a.jsonl', rows(7 * hour - 1, 2 * hour, 60)),
+        'stale': transcript('p/a.jsonl', rows(5 * hour + 1), age_s=5 * hour + 1),
+        'at-the-edge': transcript('p/a.jsonl', rows(5 * hour), age_s=5 * hour),
+        'old-file-not-read': {**transcript('p/a.jsonl', rows(90 * 60, 30)), **transcript('p/old.jsonl', rows(11 * hour, 6 * hour + 60), age_s=11 * hour)},
+        'old-file-fills-gap': {**transcript('p/a.jsonl', rows(60)), **transcript('q/b.jsonl', rows(12 * hour, 9 * hour, 6 * hour, 4 * hour), age_s=15 * hour)},
+        'two-day-marathon': {**transcript('p/a.jsonl', rows(*range(47 * hour, 0, -4 * hour))), **transcript('p/older.jsonl', rows(49 * hour), age_s=49 * hour)},
+        'nested-and-hidden': {**transcript('p/s1/subagents/agent-1.jsonl', rows(3 * hour + 10)), **transcript('p/.hidden/x.jsonl', rows(4 * hour)), **transcript('.q/y.jsonl', rows(4 * hour)),
+                              **transcript('p/.z.jsonl', rows(4 * hour)), **transcript('p/dir.jsonl/inner.txt', rows(2 * hour)), **transcript('p/dir.jsonl/.git/x', rows(4 * hour)),
+                              **transcript('top.jsonl', rows(600)), **transcript('p/notes.txt', rows(4 * hour + 30))},
+        'rows-that-do-not-count': transcript('p/a.jsonl', '\n'.join([
+            rows(4 * hour, isSidechain=True).strip(), rows(4 * hour - 1, isApiErrorMessage=True).strip(), json.dumps({'timestamp': ts(now_s - 4 * hour + 5), 'message': {'usage': {'input_tokens': 1}}}),
+            json.dumps({'timestamp': ts(now_s - 4 * hour + 6), 'message': {'usage': {'input_tokens': '1', 'output_tokens': 2}}}), json.dumps({'timestamp': 5, 'message': {'usage': usage(1, 2)}}),
+            json.dumps({'timestamp': '', 'message': {'usage': usage(1, 2)}}), json.dumps({'message': {'usage': usage(1, 2)}}), json.dumps({'timestamp': ts(now_s - 4 * hour + 9), 'message': {'usage': 'usage'}}),
+            json.dumps({'timestamp': ts(now_s - 2 * hour), 'message': {'usage': usage(0, 0)}, 'isSidechain': 'true', 'isApiErrorMessage': 1}), rows(30 * 60).strip()])),
+        'offset-timestamps': transcript('p/a.jsonl', json.dumps({'timestamp': iso(-3 * hour), 'message': {'usage': usage(1, 2)}}) + '\n' + json.dumps({'timestamp': iso(-60, 'z'), 'message': {'usage': usage(1, 2)}})),
+        'crlf-and-bom': transcript('p/a.jsonl', chr(0xfeff) + rows(70 * 60, 20).replace('\n', '\r\n')),
+    }
+    payload = limits(40, None, 11, 250_000)
+    fresh = cache_file(30, sessionUsage=40, weeklyUsage=11, weeklyResetAt=iso(250_000))
+    show = 'cat "$HOME"/.cache/ccstatusline/block-cache-*.json'
+    line = [item('session-usage', metadata={'display': 'progress', 'cursor': 'true'}), sep(), item('session-usage', id='inverted', metadata={'display': 'slider-only', 'cursor': 'true', 'invert': 'true'}), sep(),
+            item('reset-timer'), sep(), item('reset-timer', id='compact', rawValue=True, metadata={'compact': 'true'}), sep(), item('reset-timer', id='bar', metadata={'display': 'slider', 'invert': 'true'}), sep(),
+            item('reset-timer', id='hidden', metadata={'hide': 'no-data'}), sep(), command(show)]
+    for name, tree in trees.items():
+        cases.append(case(f'blocks/scan/{name}', [line], payload=payload, files={**fresh, **tree}, width='400'))
+    seed_file = 'mkdir -p .cache/ccstatusline && cat > ".cache/ccstatusline/block-cache-$(printf %s "$PWD/.claude" | sha256sum | cut -c1-16).json" <<EOF\n{}\nEOF'
+    seeds = {
+        'valid-start': json.dumps({'startTime': iso(-2 * hour, 'z'), 'configDir': '__DIR__'}),
+        'start-at-now': json.dumps({'startTime': iso(0, 'z'), 'configDir': '__DIR__'}),
+        'start-ahead': json.dumps({'startTime': iso(1, 'z'), 'configDir': '__DIR__'}),
+        'start-expired': json.dumps({'startTime': iso(-5 * hour - 1, 'z'), 'configDir': '__DIR__'}),
+        'start-ends-now': json.dumps({'startTime': iso(-5 * hour, 'z'), 'configDir': '__DIR__'}),
+        'empty-fresh': json.dumps({'emptyUntil': iso(30, 'z'), 'configDir': '__DIR__'}),
+        'empty-at-limit': json.dumps({'emptyUntil': iso(60, 'z'), 'configDir': '__DIR__'}),
+        'empty-too-far': json.dumps({'emptyUntil': iso(61, 'z'), 'configDir': '__DIR__'}),
+        'empty-passed': json.dumps({'emptyUntil': iso(0, 'z'), 'configDir': '__DIR__'}),
+        'other-directory': json.dumps({'startTime': iso(-2 * hour, 'z'), 'configDir': '/elsewhere'}),
+        'no-directory': json.dumps({'startTime': iso(-2 * hour, 'z')}),
+        'offset-form': json.dumps({'startTime': iso(-2 * hour), 'configDir': '__DIR__'}),
+        'both-keys': json.dumps({'startTime': iso(-6 * hour, 'z'), 'emptyUntil': iso(20, 'z'), 'configDir': '__DIR__', 'extra': 1}),
+        'not-an-object': '"text"',
+        'null': 'null',
+    }
+    for name, seed in seeds.items():
+        setup = seed_file.replace('{}', seed.replace('__DIR__', '$PWD/.claude'))
+        cases.append(case(f'blocks/cache/{name}', [line], payload=payload, files={**fresh, **trees['recent']}, setup=setup, width='400'))
+    return cases
+
+
 def all_cases():
-    cases = layout_cases() + widget_cases() + transcript_cases() + effort_cases() + git_cases() + usage_cases() + command_cases() + unicode_cases()
+    cases = layout_cases() + widget_cases() + transcript_cases() + effort_cases() + git_cases() + usage_cases() + command_cases() + unicode_cases() + block_cases()
     names = [entry['name'] for entry in cases]
     assert len(names) == len(set(names)), 'duplicate case names'
     return cases
