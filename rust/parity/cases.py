@@ -392,6 +392,25 @@ def git_cases():
     cases.append(case('git/detached/jj-fails', [detached_line], payload={'cwd': '__HOME__/repo'}, setup=detached + fake_jj.replace('echo /somewhere', 'exit 1') + ' && mkdir .jj', width='200', env=jj_path))
     cases.append(case('git/detached/jj-silent', [detached_line], payload={'cwd': '__HOME__/repo'}, setup=detached + fake_jj.replace('echo /somewhere', 'true') + ' && mkdir .jj', width='200', env=jj_path))
     cases.append(case('git/detached/unborn', [detached_line], payload={'cwd': '__HOME__/repo'}, setup='git init -q -b main repo && cd repo && git checkout -q --orphan x 2>/dev/null; printf abc > .git/HEAD', width='200'))
+    attributes = 'printf "* filter=demo\n" > .gitattributes && git add .gitattributes && git commit -q -m attributes && '
+    edit = ' && printf "one\nTWO\nthree\nfour\n" > a.txt'
+    filters = {
+        'changes-content': attributes + 'git config filter.demo.clean "sed s/TWO/two/"' + edit,
+        'required-and-failing': attributes + 'git config filter.demo.clean false && git config filter.demo.required true' + edit,
+        'smudge-and-process': attributes + 'git config filter.demo.smudge cat && git config filter.demo.process "sh -c exit"' + edit,
+        'dotted-name': 'printf "* filter=a.b\n" > .gitattributes && git config filter.a.b.clean "sed s/TWO/two/"' + edit,
+        'name-with-equals': 'git config "filter.a=b.clean" cat && echo x >> a.txt',
+        'lfs-standard': 'git config filter.lfs.clean "git-lfs clean -- %f" && git config filter.lfs.smudge "git-lfs smudge -- %f" && git config filter.lfs.process "git-lfs filter-process" && git config filter.lfs.required true && echo x >> a.txt',
+        'lfs-altered': 'git config filter.lfs.clean "git-lfs clean -- %f; true" && echo x >> a.txt',
+        'git-crypt-outside': 'git config filter.git-crypt.clean "\"/usr/bin/git-crypt\" clean" && git config filter.git-crypt.smudge "/usr/bin/git-crypt smudge --key-name k1" && echo x >> a.txt',
+        'git-crypt-inside': 'git config filter.git-crypt.clean "\"$PWD/git-crypt\" clean" && echo x >> a.txt',
+        'git-crypt-relative': 'git config filter.git-crypt.clean "git-crypt clean" && echo x >> a.txt',
+        'not-a-command': 'git config filter.demo.required true && git config filter.demo.other x && echo x >> a.txt',
+        'included-file': 'printf "[filter \"inc\"]\n\tclean = sed s/TWO/two/\n" > ../inc.cfg && git config include.path ../../inc.cfg && printf "* filter=inc\n" > .gitattributes' + edit,
+        'two-drivers': 'git config filter.one.clean cat && git config filter.two.clean cat && git config filter.one.smudge cat && echo x >> a.txt',
+    }
+    for name, configure in filters.items():
+        cases.append(case(f'git/filters/{name}', [[item('git-changes'), sep(), item('git-branch')]], payload={'cwd': '__HOME__/repo'}, setup=REPO + ' && ' + configure))
     cases.append(case('git/workspace-fallback', [[item('git-branch')]], payload={'cwd': ' ', 'workspace': {'current_dir': '', 'project_dir': '__HOME__/repo'}}, setup=REPO))
     cases.append(case('git/missing-cwd-dir', [[item('git-branch'), sep(), item('git-changes')]], payload={'cwd': '__HOME__/does-not-exist'}, setup=REPO))
     return cases

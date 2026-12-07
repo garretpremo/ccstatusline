@@ -26,7 +26,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Debug, Default)]
 pub struct Git {
     results: RefCell<HashMap<String, Option<String>>>,
-    filters_checked: OnceCell<Fast<()>>,
+    filter_overrides: OnceCell<Fast<Option<Vec<String>>>>,
     repository: OnceCell<Option<Repository>>,
     cached: OnceCell<HashMap<String, Entry>>,
     computed: RefCell<Vec<(String, Entry)>>,
@@ -66,10 +66,15 @@ impl Git {
                 match cached {
                     Some(entry) => entry.output.clone(),
                     None => {
-                        if command.starts_with("diff") {
-                            self.filters_checked.get_or_init(|| check_no_repository_filters(cwd)).clone()?;
-                        }
-                        let output = execute(command, cwd)?;
+                        let output = if command.starts_with("diff") {
+                            // A command that re-reads work tree files runs with the repository's own filters off, or not at all.
+                            match self.filter_overrides.get_or_init(|| repository_filter_overrides(cwd)).clone()? {
+                                Some(overrides) => execute(command, &overrides, cwd),
+                                None => None,
+                            }
+                        } else {
+                            execute(command, &[], cwd)
+                        };
                         if let Some(repository) = repository {
                             let entry = Entry {
                                 output: output.clone(),
@@ -112,9 +117,9 @@ impl Drop for Git {
 
 /// Runs git with the hardening options and returns its exit code and output;
 /// `None` when it cannot be started, is killed by a signal or runs too long.
-fn run_git(arguments: &[&str], cwd: Option<&str>) -> Option<(i32, Vec<u8>)> {
+fn run_git(overrides: &[String], arguments: &[&str], cwd: Option<&str>) -> Option<(i32, Vec<u8>)> {
     let mut git = Command::new("git");
-    git.args(HARDENING_ARGS).args(arguments).env("GIT_OPTIONAL_LOCKS", "0");
+    git.args(HARDENING_ARGS).args(overrides).args(arguments).env("GIT_OPTIONAL_LOCKS", "0");
     run_bounded(git, cwd)
 }
 
@@ -145,47 +150,118 @@ fn run_bounded(mut program: Command, cwd: Option<&str>) -> Option<(i32, Vec<u8>)
     Some((status.code()?, bytes))
 }
 
-/// Whether `git config -z --show-scope --get-regexp` output lists a filter
-/// command (`clean`, `smudge` or `process`) set by the repository itself.
-fn lists_repository_filter(output: &str) -> bool {
+/// The `filter.<name>.<key>` settings in `git config -z --show-scope
+/// --get-regexp` output, each as its scope, driver name, key and value.
+fn filter_entries(output: &str) -> Vec<[&str; 4]> {
     let fields: Vec<&str> = output.split('\0').collect();
-    fields.chunks(2).any(|pair| {
-        let [scope, key_value] = pair else {
-            return false;
-        };
-        let key = key_value.split('\n').next().unwrap_or_default();
-        let is_command = key
-            .strip_prefix("filter.")
-            .and_then(|rest| rest.rsplit_once('.'))
-            .is_some_and(|(name, key)| !name.is_empty() && matches!(key, "clean" | "smudge" | "process"));
-        matches!(*scope, "local" | "worktree") && is_command
-    })
+    fields
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|pair| !pair[0].is_empty() && !pair[1].is_empty())
+        .filter_map(|pair| {
+            let (full_key, value) = pair[1].split_once('\n').unwrap_or((pair[1], ""));
+            let (name, key) = full_key.strip_prefix("filter.")?.rsplit_once('.')?;
+            (!name.is_empty()).then_some([pair[0], name, key, value])
+        })
+        .collect()
 }
 
-/// Checks that a command which re-reads work tree files can run as it is: the
-/// repository's own config defines no filter driver. The original switches
-/// such drivers off (except a few known tools'); this port declines instead.
-fn check_no_repository_filters(cwd: Option<&str>) -> Fast<()> {
+/// Whether a filter command is git-crypt's own: the program, quoted or not,
+/// then the action the key names and an optional key name. The program must
+/// be an absolute path outside the repository, which could otherwise supply it.
+fn is_git_crypt_command(key: &str, value: &str, repo_root: &str) -> bool {
+    let is_program_character = |character: char| character.is_ascii_alphanumeric() || "_./\\:+@-".contains(character);
+    let (program, rest) = match value.strip_prefix('"') {
+        Some(quoted) => match quoted.split_once('"') {
+            Some((program, rest)) if !program.is_empty() && program.chars().all(|character| is_program_character(character) || character == ' ') => {
+                (program, rest)
+            }
+            _ => return false,
+        },
+        None => {
+            let end = value.find(|character| !is_program_character(character)).unwrap_or(value.len());
+            (&value[..end], &value[end..])
+        }
+    };
+    let Some(action) = rest.strip_prefix(' ') else {
+        return false;
+    };
+    let action = match action.split_once(" --key-name ") {
+        Some((action, key_name))
+            if !key_name.is_empty() && key_name.chars().all(|character| character.is_ascii_alphanumeric() || character == '_' || character == '-') =>
+        {
+            action
+        }
+        Some(_) => return false,
+        None => action,
+    };
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let is_absolute = program.starts_with('/')
+        || (program.as_bytes().get(1) == Some(&b':') && program.as_bytes()[0].is_ascii_alphabetic() && matches!(program.as_bytes().get(2), Some(b'/' | b'\\')));
+    // Inside the repository when the path from its root neither is nor starts with "..".
+    let resolved = lexical_resolve("/", program);
+    let from_root = if repo_root == "/" {
+        resolved.strip_prefix('/')
+    } else {
+        resolved.strip_prefix(repo_root).and_then(|rest| if rest.is_empty() { Some(rest) } else { rest.strip_prefix('/') })
+    };
+    let is_inside = from_root.is_some_and(|relative| !relative.starts_with(".."));
+    !program.is_empty() && action == key && matches!(key, "clean" | "smudge") && matches!(name, "git-crypt" | "git-crypt.exe") && is_absolute && !is_inside
+}
+
+/// The `-c` arguments that turn off every filter driver the repository's own
+/// config defines, other than the standard commands of git-lfs and git-crypt.
+/// `None` when a driver's name cannot be written in a `-c` argument.
+fn filter_override_arguments(entries: &[[&str; 4]], repo_root: &str) -> Option<Vec<String>> {
+    let mut names: Vec<&str> = Vec::new();
+    for [scope, name, key, value] in entries {
+        let is_known = match *key {
+            "clean" => *value == "git-lfs clean -- %f",
+            "smudge" => *value == "git-lfs smudge -- %f",
+            "process" => *value == "git-lfs filter-process",
+            _ => continue,
+        } || is_git_crypt_command(key, value, repo_root);
+        if matches!(*scope, "local" | "worktree") && !is_known && !names.contains(name) {
+            names.push(name);
+        }
+    }
+    if names.iter().any(|name| name.contains('=')) {
+        return None;
+    }
+    Some(
+        names
+            .iter()
+            .flat_map(|name| ["clean=", "smudge=", "process=", "required=false"].map(|setting| ["-c".to_string(), format!("filter.{name}.{setting}")]))
+            .flatten()
+            .collect(),
+    )
+}
+
+/// The arguments that keep a command which re-reads work tree files from
+/// running filter drivers the repository itself configures. `Ok(None)` when
+/// they cannot be turned off, and the command must not run.
+fn repository_filter_overrides(cwd: Option<&str>) -> Fast<Option<Vec<String>>> {
     let start = match cwd {
         Some(cwd) => lexical_resolve("/", cwd),
         None => std::env::current_dir().ok().and_then(|directory| directory.to_str().map(str::to_string)).unwrap_or_else(|| "/".to_string()),
     };
     if !discover_git_dir(&start).is_some_and(|git_dir| may_define_filters(&git_dir)) {
-        return Ok(());
+        return Ok(Some(Vec::new()));
     }
     // The config text mentions filters or includes; ask git what that amounts to.
-    match run_git(&["config", "--includes", "--show-scope", "-z", "--get-regexp", "^filter\\."], cwd) {
+    let output = match run_git(&[], &["config", "--includes", "--show-scope", "-z", "--get-regexp", "^filter\\."], cwd) {
         // Exit code 1: nothing matches.
-        Some((1, _)) => Ok(()),
-        Some((0, bytes)) => match String::from_utf8(bytes) {
-            Ok(output) if !lists_repository_filter(&output) => Ok(()),
-            _ => unsupported("repository config defines filter drivers"),
-        },
-        _ => unsupported("repository filter config is unreadable"),
-    }
+        Some((1, _)) => return Ok(Some(Vec::new())),
+        Some((0, bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+        // A git too old for --show-scope, which the original then asks differently.
+        _ => return unsupported("repository filter config is unreadable"),
+    };
+    let repo_root = Path::new(&start).ancestors().find(|directory| directory.join(".git").exists()).and_then(Path::to_str).unwrap_or(&start).to_string();
+    Ok(filter_override_arguments(&filter_entries(&output), &repo_root))
 }
 
-fn execute(command: &str, cwd: Option<&str>) -> Fast<Option<String>> {
+fn execute(command: &str, overrides: &[String], cwd: Option<&str>) -> Option<String> {
     let mut words = command.split_whitespace();
     let subcommand = words.next().unwrap_or_default();
     let mut arguments = vec![subcommand];
@@ -193,13 +269,13 @@ fn execute(command: &str, cwd: Option<&str>) -> Fast<Option<String>> {
         arguments.extend(["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"]);
     }
     arguments.extend(words);
-    let Some((0, bytes)) = run_git(&arguments, cwd) else {
-        return Ok(None);
+    let Some((0, bytes)) = run_git(overrides, &arguments, cwd) else {
+        return None;
     };
     // Bytes that are not UTF-8 decode to U+FFFD, as Node decodes them.
     let output = String::from_utf8_lossy(&bytes);
     let output = crate::jstext::trim_end(&output);
-    Ok((!output.is_empty()).then(|| output.to_string()))
+    (!output.is_empty()).then(|| output.to_string())
 }
 
 #[cfg(test)]
@@ -207,13 +283,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn repository_filters_are_recognised_in_config_output() {
-        assert!(lists_repository_filter("local\0filter.demo.clean\ncat\0"));
-        assert!(lists_repository_filter("global\0filter.lfs.clean\ngit-lfs clean -- %f\0worktree\0filter.x.process\nrun\0"));
-        assert!(!lists_repository_filter("global\0filter.lfs.clean\ngit-lfs clean -- %f\0"));
-        assert!(!lists_repository_filter("local\0filter.lfs.required\ntrue\0"));
-        assert!(!lists_repository_filter("local\0filter.clean\ncat\0"));
-        assert!(!lists_repository_filter(""));
+    fn repository_filters_are_turned_off_unless_they_are_a_known_tool() {
+        let entries = filter_entries(
+            "local\0filter.demo.clean\ncat\0global\0filter.lfs.clean\ngit-lfs clean -- %f\0worktree\0filter.a.b.process\nrun\0local\0filter.demo.smudge\ncat\0",
+        );
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[2], ["worktree", "a.b", "process", "run"]);
+        let overrides = filter_override_arguments(&entries, "/repo").unwrap();
+        assert_eq!(overrides.len(), 16);
+        assert_eq!(&overrides[..4], ["-c", "filter.demo.clean=", "-c", "filter.demo.smudge="]);
+        assert_eq!(overrides[15], "filter.a.b.required=false");
+        // Settings that are not commands, a known tool's own commands, and other scopes stay.
+        let kept = filter_entries("local\0filter.lfs.required\ntrue\0local\0filter.lfs.clean\ngit-lfs clean -- %f\0local\0filter.clean\ncat\0global\0filter.x.clean\ncat\0\0filter.y.clean\ncat\0");
+        assert_eq!(filter_override_arguments(&kept, "/repo").unwrap(), Vec::<String>::new());
+        assert_eq!(filter_override_arguments(&filter_entries("local\0filter.a=b.clean\ncat\0"), "/repo"), None);
+        assert!(filter_entries("").is_empty());
+    }
+
+    #[test]
+    fn git_crypt_commands_are_known_only_from_outside_the_repository() {
+        assert!(is_git_crypt_command("clean", "/usr/bin/git-crypt clean", "/repo"));
+        assert!(is_git_crypt_command("smudge", "\"/opt/my tools/git-crypt\" smudge --key-name team-1", "/repo"));
+        assert!(is_git_crypt_command("clean", "C:\\tools\\git-crypt.exe clean", "/repo"));
+        for (key, value) in [
+            ("clean", "/usr/bin/git-crypt smudge"),
+            ("process", "/usr/bin/git-crypt process"),
+            ("clean", "git-crypt clean"),
+            ("clean", "/repo/bin/git-crypt clean"),
+            ("clean", "/repo/../repo/bin/git-crypt clean"),
+            ("clean", "/usr/bin/other clean"),
+            ("clean", "/usr/bin/git-crypt clean --key-name"),
+            ("clean", "/usr/bin/git-crypt clean; rm -rf x"),
+            ("clean", "\"/usr/bin/git-crypt clean"),
+        ] {
+            assert!(!is_git_crypt_command(key, value, "/repo"), "{value}");
+        }
+        assert!(is_git_crypt_command("clean", "/repo/..tools/git-crypt clean", "/repo"));
+        assert!(!is_git_crypt_command("clean", "/usr/bin/git-crypt clean", "/"));
     }
 
     #[test]
@@ -229,6 +335,6 @@ mod tests {
         let blank = Status::parse(r#"{"cwd":"  ","workspace":{"current_dir":"","project_dir":"/srv"}}"#).unwrap();
         assert_eq!(resolve_cwd(&blank), Some("/srv"));
         assert_eq!(resolve_cwd(&Status::parse("{}").unwrap()), None);
-        assert_eq!(execute("not-a-git-command", Some("/")).unwrap(), None);
+        assert_eq!(execute("not-a-git-command", &[], Some("/")), None);
     }
 }

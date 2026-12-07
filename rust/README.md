@@ -27,8 +27,7 @@ Separators, flex separators, `custom-text` and `custom-command`, plus `model`,
 ## What it hands to the original
 
 Any other widget type, Powerline mode, gradients, number-format overrides, a
-remote URL that needs a real URL parser, a repository whose own config
-defines filter drivers, settings older than version 4, and any command-line
+remote URL that needs a real URL parser, settings older than version 4, and any command-line
 argument other than `--config <path>`.
 
 Custom commands run after every other widget has rendered, so a render that
