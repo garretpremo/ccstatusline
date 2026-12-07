@@ -21,8 +21,10 @@ Separators, flex separators, `custom-text` and `custom-command`, plus `model`,
 `claude-session-id`, `current-working-dir`, `free-memory`, `thinking-effort`,
 `git-branch`, `git-ahead-behind`, `git-changes`, `context-bar`,
 `tokens-input`, `tokens-output`, `tokens-cached`, `tokens-total`,
-`compaction-counter`, `session-usage`, `weekly-usage`, `reset-timer` and
-`session-clock`.
+`compaction-counter`, `session-usage`, `weekly-usage`, `reset-timer`,
+`session-clock`, `output-style`, `version`, `vim-mode`, `fast-mode`,
+`worktree-mode`, `worktree-name`, `worktree-branch`,
+`worktree-original-branch` and `terminal-width`.
 
 ## What it hands to the original
 

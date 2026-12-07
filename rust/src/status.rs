@@ -189,6 +189,16 @@ impl Status {
         self.root.get(key).and_then(Value::as_object)
     }
 
+    /// A string inside a nested object.
+    pub fn section_text(&self, section: &str, key: &str) -> Option<&str> {
+        self.section(section)?.get(key)?.as_str()
+    }
+
+    /// `fast_mode`, when it is a boolean.
+    pub fn fast_mode(&self) -> Option<bool> {
+        self.root.get("fast_mode").and_then(Value::as_bool)
+    }
+
     /// A number inside a nested object.
     pub fn section_number(&self, section: &str, key: &str) -> Option<f64> {
         self.section(section)?.get(key)?.as_f64()

@@ -978,8 +978,57 @@ def usage_api_cases():
     return cases
 
 
+def payload_widget_cases():
+    """Widgets that print one field of the status payload."""
+    cases = []
+    def u(*parts):
+        return ''.join(part if isinstance(part, str) else chr(part) for part in parts)
+
+    labels = [{}, {'rawValue': True}, {'metadata': {'label': 'L='}}, {'metadata': {'label': ''}, 'color': 'red', 'bold': True}]
+    styles = ['default', 'Explanatory', '', u(0x1f600, ' style'), None, 'ABSENT', 'NO-OBJECT']
+    for index, style in enumerate(styles):
+        payload = {} if style == 'NO-OBJECT' else {'output_style': None} if style is None else {'output_style': {} if style == 'ABSENT' else {'name': style}}
+        line = [item('output-style', id=f'o{position}', **options) for position, options in enumerate(labels + [{'metadata': {'hide': 'default-value'}}, {'metadata': {'hide': 'zero, default-value', 'label': 'S:'}, 'rawValue': True}])]
+        cases.append(case(f'payload/output-style/{index}', [line], payload=payload, width='200'))
+    for index, version in enumerate(['2.1.300', '', None, 'ABSENT', u('v', 0x4e2d), ' 1 ']):
+        payload = {} if version == 'ABSENT' else {'version': version}
+        cases.append(case(f'payload/version/{index}', [[item('version', id=f'v{position}', **options) for position, options in enumerate(labels)], [item('version', id='min')]], payload=payload, settings={'minimalistMode': index % 2 == 1}))
+    formats = [None, 'icon-dash-letter', 'icon-letter', 'icon', 'letter', 'word', 'bogus', '']
+    for index, mode in enumerate(['NORMAL', 'INSERT', 'VISUAL', 'visual', 'normal', '', u(0xe9, 'x'), 'V-LINE', 'ABSENT', 'NO-OBJECT', None]):
+        payload = {} if mode == 'NO-OBJECT' else {'vim': None} if mode is None else {'vim': {} if mode == 'ABSENT' else {'mode': mode}}
+        line = []
+        for position, format_name in enumerate(formats):
+            for nerd in ('', 'true', 'false'):
+                metadata = {key: value for key, value in (('format', format_name), ('nerdFont', nerd)) if value not in (None, '') or (key == 'format' and value == '')}
+                line += [item('vim-mode', id=f'm{position}{nerd}', metadata=metadata, rawValue=position % 2 == 0), sep()]
+        cases.append(case(f'payload/vim-mode/{index}', [line[:-1]], payload=payload, width='400'))
+    for index, fast in enumerate([True, False, None, 'ABSENT', 'yes', 1, 0]):
+        payload = {} if fast == 'ABSENT' else {'fast_mode': fast}
+        line = []
+        for position, format_name in enumerate([None, 'icon-text', 'icon', 'text', 'word', 'bogus']):
+            for raw in (False, True):
+                for nerd in ('', 'true'):
+                    metadata = {key: value for key, value in (('format', format_name), ('nerdFont', nerd)) if value}
+                    line += [item('fast-mode', id=f'f{position}{raw}{nerd}', metadata=metadata, rawValue=raw), sep()]
+        cases.append(case(f'payload/fast-mode/{index}', [line[:-1], [item('fast-mode', metadata={'hide': 'off'}), sep(), item('fast-mode', id='b', metadata={'hide': 'off', 'format': 'word'}, rawValue=True), text('|')]], payload=payload, width='500'))
+        cases.append(case(f'payload/fast-mode/{index}/narrow', [line[:9]], payload=payload, width='30'))
+    worktrees = [{'name': 'feature-x', 'path': '/w/x', 'branch': 'wt-feature-x', 'original_cwd': '/repo', 'original_branch': 'main'}, {}, {'name': '', 'branch': u(0x4e2d, '/', 0x1f600)}, None, 'ABSENT']
+    for index, worktree in enumerate(worktrees):
+        payload = {} if worktree == 'ABSENT' else {'worktree': worktree}
+        line = [item('worktree-mode'), sep(), item('worktree-mode', id='raw', rawValue=True), sep(), item('worktree-mode', id='symbol', character='WT'), sep(), item('worktree-mode', id='none', character=''), sep(),
+                item('worktree-name'), sep(), item('worktree-name', id='raw-name', rawValue=True, metadata={'label': 'x'}), sep(), item('worktree-branch'), sep(), item('worktree-original-branch'), text('|end')]
+        cases.append(case(f'payload/worktree/{index}', [line], payload=payload, width='200'))
+        cases.append(case(f'payload/worktree/{index}/minimalist', [line], payload=payload, width='200', settings={'minimalistMode': True}))
+    width_line = [item('terminal-width'), sep(), item('terminal-width', id='raw', rawValue=True), sep(), item('terminal-width', id='label', metadata={'label': 'W'})]
+    for width in ('80', '1', '0', '-5', '300', 'abc', ' 120 ', '12.9'):
+        cases.append(case(f'payload/terminal-width/{width!r}', [width_line], width=width))
+        cases.append(case(f'payload/terminal-width/columns/{width!r}', [width_line], width=None, env={'COLUMNS': width}))
+    cases.append(no_terminal('payload/terminal-width/no-terminal', [width_line]))
+    return cases
+
+
 def all_cases():
-    cases = layout_cases() + widget_cases() + transcript_cases() + effort_cases() + git_cases() + usage_cases() + command_cases() + unicode_cases() + block_cases() + usage_fetch_cases() + usage_api_cases()
+    cases = layout_cases() + widget_cases() + transcript_cases() + effort_cases() + git_cases() + usage_cases() + command_cases() + unicode_cases() + block_cases() + usage_fetch_cases() + usage_api_cases() + payload_widget_cases()
     names = [entry['name'] for entry in cases]
     assert len(names) == len(set(names)), 'duplicate case names'
     return cases
