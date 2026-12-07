@@ -766,8 +766,100 @@ def block_cases():
     return cases
 
 
+def token_hash(token):
+    import hashlib
+    return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
+def credentials(access='access-token-1', refresh='refresh-token-1', **oauth):
+    fields = {key: value for key, value in (('accessToken', access), ('refreshToken', refresh)) if value != 'ABSENT'}
+    return {'.claude/.credentials.json': {'claudeAiOauth': {**fields, **oauth}}}
+
+
+def usage_state(suffix, content, age_s=0):
+    return {f'.cache/ccstatusline/__USAGE__.{suffix}': {'content': content if isinstance(content, str) else json.dumps(content), 'age_s': age_s}}
+
+
+USAGE_FILES = 'cd "$HOME/.cache/ccstatusline" 2>/dev/null && for f in usage-*; do printf "%s=" "$(echo "$f" | cut -c24-)"; cat "$f"; printf " "; done'
+FETCH_LINE = [item('session-usage'), sep(), item('weekly-usage', metadata={'display': 'slider', 'cursor': 'true'}), sep(), item('reset-timer'), sep(), item('session-usage', id='hidden', metadata={'hide': 'no-data,at-limit'}),
+              sep(), item('reset-timer', id='limit', metadata={'hide': 'under-limit', 'compact': 'true'}), sep(), command(USAGE_FILES)]
+
+
+def usage_fetch_cases():
+    """The usage fetch with a login but no way to the API: locks, backoffs and what the last good cache still offers."""
+    cases = []
+    now_s = NOW_MS // 1000
+    good = {'sessionUsage': 61.5, 'sessionResetAt': iso(7200), 'weeklyUsage': 12, 'weeklyResetAt': iso(300_000), 'weeklySonnetUsage': 3, 'extraUsageEnabled': False, 'tokenHash': token_hash('refresh-token-1')}
+
+    def add(name, files, payload=None, **extra):
+        cases.append(case(f'usage-fetch/{name}', [FETCH_LINE], payload=payload or {}, files=files, width='600', **extra))
+
+    logins = {
+        'refresh-and-access': credentials(), 'access-only': credentials(refresh='ABSENT'), 'null-refresh': credentials(refresh=None), 'empty-refresh': credentials(refresh=''),
+        'no-access': credentials(access='ABSENT'), 'null-access': credentials(access=None), 'empty-access': credentials(access=''), 'numeric-access': credentials(access=5),
+        'numeric-refresh': credentials(refresh=5), 'extra-keys': credentials(expiresAt=1, scopes=['a']), 'no-oauth': {'.claude/.credentials.json': {}}, 'null-oauth': {'.claude/.credentials.json': {'claudeAiOauth': None}},
+        'array-file': {'.claude/.credentials.json': []}, 'no-file': {},
+    }
+    for name, login in logins.items():
+        add(f'login/{name}', login)
+        add(f'login/{name}/stale-cache', {**login, **usage_state('json', good, age_s=400)})
+        add(f'login/{name}/fresh-cache', {**login, **usage_state('json', good, age_s=20)})
+
+    caches = {
+        'access-hash': {**good, 'tokenHash': token_hash('access-token-1')}, 'other-login': {**good, 'tokenHash': token_hash('someone-else')}, 'no-hash': {key: value for key, value in good.items() if key != 'tokenHash'},
+        'numeric-hash': {**good, 'tokenHash': 5}, 'with-error': {**good, 'error': 'timeout'}, 'unknown-error': {**good, 'error': 'weird'}, 'numeric-error': {**good, 'error': 5},
+        'session-reset-passed': {**good, 'sessionResetAt': iso(-10)}, 'weekly-reset-passed': {**good, 'weeklyResetAt': iso(-10)}, 'both-reset-passed': {**good, 'sessionResetAt': iso(0), 'weeklyResetAt': iso(-1)},
+        'session-only': {'sessionUsage': 40, 'tokenHash': good['tokenHash']}, 'weekly-only': {'weeklyUsage': 40, 'weeklyResetAt': iso(9000), 'tokenHash': good['tokenHash']},
+        'resets-only': {'sessionResetAt': iso(3000), 'weeklyResetAt': iso(9000), 'tokenHash': good['tokenHash']}, 'nulls': {**good, 'sessionUsage': None, 'weeklyResetAt': None},
+        'text-percent': {**good, 'sessionUsage': '61'}, 'numeric-reset': {**good, 'sessionResetAt': 5}, 'empty-object': {}, 'array': [], 'at-limit': {**good, 'sessionUsage': 100}, 'z-reset': {**good, 'sessionResetAt': iso(7200, 'z')},
+    }
+    for name, cache in caches.items():
+        for age in (20, 179, 180, 209, 210, 4000, -100, -200):
+            add(f'cache/{name}/age{age}', {**credentials(), **usage_state('json', cache, age_s=age)})
+    add('cache/not-json/fresh', {**credentials(), **usage_state('json', '{broken', age_s=20)})
+    add('cache/not-json/stale', {**credentials(), **usage_state('json', '{broken', age_s=400)})
+    add('cache/idle-session', {**credentials(), **usage_state('json', {**good, 'sessionUsage': 70, 'sessionResetAt': iso(9000)}, age_s=400)}, payload=limits(25, 9000, 11, 250_000))
+
+    locks = {
+        'timeout': {'blockedUntil': now_s + 20, 'error': 'timeout'}, 'rate-limited': {'blockedUntil': now_s + 3000, 'error': 'rate-limited'}, 'parse-error': {'blockedUntil': now_s + 5, 'error': 'parse-error'},
+        'no-error': {'blockedUntil': now_s + 5}, 'expired': {'blockedUntil': now_s, 'error': 'rate-limited'}, 'one-second-left': {'blockedUntil': now_s + 1, 'error': 'timeout'},
+        'day-ahead': {'blockedUntil': now_s + 86_400, 'error': 'rate-limited'}, 'too-far-ahead': {'blockedUntil': now_s + 86_401, 'error': 'rate-limited'}, 'fractional': {'blockedUntil': now_s + 0.5, 'error': 'timeout'},
+        'unknown-error': {'blockedUntil': now_s + 20, 'error': 'api-error'}, 'null-error': {'blockedUntil': now_s + 20, 'error': None}, 'text-deadline': {'blockedUntil': str(now_s + 20)},
+        'extra-keys': {'blockedUntil': now_s + 20, 'error': 'timeout', 'owner': 'x'}, 'array': [], 'empty': '', 'not-json': 'locked',
+    }
+    for name, lock in locks.items():
+        for age in (0, 29, 30, 31):
+            add(f'lock/{name}/age{age}', {**credentials(), **usage_state('lock', lock, age_s=age)})
+        add(f'lock/{name}/stale-cache', {**credentials(), **usage_state('lock', lock, age_s=10), **usage_state('json', good, age_s=400)})
+        add(f'lock/{name}/no-login', usage_state('lock', lock, age_s=10))
+
+    source = json.dumps([None, '__HOME__/.claude'], separators=(',', ':'))
+    backoffs = {
+        'active': {'blockedUntil': now_s + 10, 'source': source}, 'at-limit': {'blockedUntil': now_s + 30, 'source': source}, 'too-far': {'blockedUntil': now_s + 31, 'source': source},
+        'expired': {'blockedUntil': now_s, 'source': source}, 'other-source': {'blockedUntil': now_s + 10, 'source': json.dumps([None, '/elsewhere'], separators=(',', ':'))},
+        'spaced-source': {'blockedUntil': now_s + 10, 'source': json.dumps([None, '__HOME__/.claude'])}, 'no-source': {'blockedUntil': now_s + 10}, 'text-deadline': {'blockedUntil': 'soon', 'source': source}, 'not-json': 'x',
+    }
+    for name, backoff in backoffs.items():
+        add(f'backoff/{name}/login', {**credentials(), **usage_state('credentials.lock', backoff)})
+        add(f'backoff/{name}/no-login', usage_state('credentials.lock', backoff))
+        add(f'backoff/{name}/login-stale-cache', {**credentials(), **usage_state('credentials.lock', backoff), **usage_state('json', good, age_s=400)})
+    profile = '__HOME__/profile'
+    add('profile/config-dir', {'profile/.credentials.json': {'claudeAiOauth': {'accessToken': 'access-token-1'}}}, env={'CLAUDE_CONFIG_DIR': profile})
+    add('profile/config-dir-no-login', {}, env={'CLAUDE_CONFIG_DIR': profile})
+    add('profile/secure-storage-dir', {}, env={'CLAUDE_CONFIG_DIR': profile, 'CLAUDE_SECURESTORAGE_CONFIG_DIR': 'other-name'})
+    add('profile/empty-secure-storage-dir', {}, env={'CLAUDE_CONFIG_DIR': profile, 'CLAUDE_SECURESTORAGE_CONFIG_DIR': ''})
+
+    proxies = {'excluded-host': {'NO_PROXY': 'example.com, api.anthropic.com:443'}, 'excluded-domain': {'no_proxy': '.anthropic.com'}, 'excluded-star': {'NO_PROXY': '*'}, 'wrong-port': {'NO_PROXY': 'api.anthropic.com:80'},
+               'other-domain': {'NO_PROXY': 'thropic.com,*.example.com'}, 'bare-host-port': {'HTTPS_PROXY': '127.0.0.1:9'}, 'trailing-slash': {'HTTPS_PROXY': ' http://127.0.0.1:9/ '}}
+    for name, proxy_env in proxies.items():
+        # An excluded host would go straight to the real API, so these have no login to go with.
+        login = {} if name.startswith('excluded') else credentials()
+        add(f'proxy/{name}', login, env=proxy_env)
+    return cases
+
+
 def all_cases():
-    cases = layout_cases() + widget_cases() + transcript_cases() + effort_cases() + git_cases() + usage_cases() + command_cases() + unicode_cases() + block_cases()
+    cases = layout_cases() + widget_cases() + transcript_cases() + effort_cases() + git_cases() + usage_cases() + command_cases() + unicode_cases() + block_cases() + usage_fetch_cases()
     names = [entry['name'] for entry in cases]
     assert len(names) == len(set(names)), 'duplicate case names'
     return cases

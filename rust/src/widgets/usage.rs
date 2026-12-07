@@ -50,7 +50,8 @@ pub fn percent(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
         (_, None) => return Ok(None),
     };
     let Some(used) = used else {
-        return Ok(None);
+        // A failed fetch shows in place of the figure it left missing.
+        return Ok(usage.and_then(|usage| usage.error).filter(|_| !item.hides("no-data")).map(|error| error.message().to_string()));
     };
     let inverted = item.flag("invert");
     let clamped = used.clamp(0.0, 100.0);
@@ -110,6 +111,9 @@ pub fn reset_timer(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
     let Some(reset_ms) = reported.map_or_else(|| context.block_start().map(|start| start.map(|start| start + BLOCK_MS)), |reset| Ok(Some(reset)))? else {
         if item.hides("no-data") {
             return Ok(None);
+        }
+        if let Some(error) = usage.and_then(|usage| usage.error) {
+            return Ok(Some(error.message().to_string()));
         }
         let label = if usage_bar(item, 0.0, None).is_some() { "Reset " } else { "Reset: " };
         return Ok(Some(labeled(item, label, "[Loading]")));
@@ -191,10 +195,8 @@ mod tests {
         );
         assert!(render("session-usage", r#","metadata":{"display":"progress"}"#).unwrap().unwrap().ends_with("] 25.0%"));
         assert!(render("session-usage", r#","metadata":{"display":"line","cursor":"true"}"#).unwrap().unwrap().contains('\u{2502}'));
-        assert!(
-            render("weekly-usage", r#","metadata":{"display":"slider","cursor":"true"}"#).is_err(),
-            "the weekly reset is missing, so the cache is consulted"
-        );
+        // The weekly reset is missing and cannot be fetched without a login: no cursor.
+        assert!(render("weekly-usage", r#","metadata":{"display":"slider","cursor":"true"}"#).unwrap().unwrap().ends_with("\u{2593} 100.0%"));
         assert_eq!(render("session-usage", r#","metadata":{"display":"bogus","cursor":"true"}"#).unwrap().unwrap(), "5h: 25.0%");
         assert_eq!(render("reset-timer", "").unwrap().unwrap(), "Reset: 2hr 30m");
         assert_eq!(render("reset-timer", r#","metadata":{"compact":"true"}"#).unwrap().unwrap(), "Reset: 2h30m");
@@ -207,18 +209,19 @@ mod tests {
             "Reset \u{2593}\u{2593}\u{2593}\u{2593}\u{2593}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591} 50.0%"
         );
         assert!(render("reset-timer", r#","metadata":{"absolute":"true"}"#).is_err());
-        assert!(render("reset-timer", r#","metadata":{"hide":"under-limit"}"#).is_err(), "the under-limit state reads the cache");
+        assert_eq!(render("reset-timer", r#","metadata":{"hide":"under-limit"}"#).unwrap(), None);
     }
 
     #[test]
-    fn missing_usage_shows_nothing_or_declines() {
+    fn missing_usage_shows_why_or_nothing() {
         let render = |kind: &str, extra: &str, payload: &str| render_with(&format!(r#"{{"id":"1","type":"{kind}"{extra}}}"#), payload, &env());
-        assert!(render("session-usage", "", "{}").is_err(), "no payload usage: the cache would be read");
+        // The test home holds no login, so nothing can be fetched.
+        assert_eq!(render("session-usage", "", "{}").unwrap().unwrap(), "[No credentials]");
+        assert_eq!(render("session-usage", r#","metadata":{"hide":"no-data"}"#, "{}").unwrap(), None);
         let partial = r#"{"rate_limits":{"five_hour":{"used_percentage":100}}}"#;
-        assert!(render("reset-timer", "", partial).is_err());
-        assert!(
-            render("session-usage", r#","metadata":{"hide":"at-limit"}"#, r#"{"rate_limits":{"five_hour":{"used_percentage":100,"resets_at":1}}}"#).is_err(),
-            "the at-limit state reads the cache"
-        );
+        assert_eq!(render("reset-timer", "", partial).unwrap().unwrap(), "Reset: [Loading]");
+        assert_eq!(render("reset-timer", r#","metadata":{"hide":"no-data"}"#, partial).unwrap(), None);
+        let at_limit = r#"{"rate_limits":{"five_hour":{"used_percentage":100,"resets_at":1}}}"#;
+        assert_eq!(render("session-usage", r#","metadata":{"hide":"at-limit"}"#, at_limit).unwrap(), None);
     }
 }

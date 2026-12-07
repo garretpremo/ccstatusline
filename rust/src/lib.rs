@@ -28,6 +28,7 @@ pub mod transcript;
 pub mod unsupported;
 pub mod uri;
 pub mod usage;
+pub mod usage_fetch;
 pub mod widgets;
 pub mod width;
 #[allow(missing_docs)]

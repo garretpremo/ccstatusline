@@ -37,11 +37,11 @@ def write_home(home: Path, case: dict) -> None:
     now_s = case['now_ms'] / 1000
     usage_cache = 'usage-' + hashlib.sha256(str(home / '.claude').encode()).hexdigest()[:16] + '.json'
     for relative, spec in case.get('files', {}).items():
-        target = home / relative.replace('__USAGE_CACHE__', usage_cache)
+        target = home / relative.replace('__USAGE_CACHE__', usage_cache).replace('__USAGE__', usage_cache[:-len('.json')])
         target.parent.mkdir(parents=True, exist_ok=True)
         wrapped = isinstance(spec, dict) and 'content' in spec
         content = spec['content'] if wrapped else spec
-        target.write_text(content if isinstance(content, str) else json.dumps(content))
+        target.write_text((content if isinstance(content, str) else json.dumps(content)).replace('__HOME__', str(home)))
         age = spec.get('age_s', 0) if wrapped else 0
         os.utime(target, (now_s - age, now_s - age))
     if case.get('setup'):

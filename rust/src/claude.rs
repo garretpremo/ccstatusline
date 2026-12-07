@@ -21,6 +21,21 @@ pub fn config_dir(env: &Env) -> Fast<PathBuf> {
     Ok(if path.exists() && !path.is_dir() { env.home.join(".claude") } else { path })
 }
 
+/// The configuration directory as the original keys its cache files by it:
+/// resolved. Declines when resolving would change the path.
+pub fn resolved_config_dir(env: &Env) -> Fast<String> {
+    match config_dir(env)?.to_str() {
+        Some(directory)
+            if !directory.contains("//")
+                && !(directory.len() > 1 && directory.ends_with('/'))
+                && !directory.split('/').any(|segment| segment == "." || segment == "..") =>
+        {
+            Ok(directory.to_string())
+        }
+        _ => unsupported("CLAUDE_CONFIG_DIR needs normalising"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

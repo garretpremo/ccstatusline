@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::claude::config_dir;
+use crate::claude::{config_dir, resolved_config_dir};
 use crate::env::Env;
 use crate::json::stringify;
 use crate::transcript::activity_timestamps;
@@ -148,13 +148,8 @@ fn find_block_start(claude_dir: &Path, now: i64) -> Fast<Option<i64>> {
 /// `None` when there is no recent activity.
 pub fn block_start(env: &Env) -> Fast<Option<i64>> {
     let claude_dir = config_dir(env)?;
-    let directory = match claude_dir.to_str() {
-        // The original keys the cache by the directory's resolved form.
-        Some(directory) if !directory.contains("//") && !directory.ends_with('/') && !directory.split('/').any(|segment| segment == "." || segment == "..") => {
-            directory
-        }
-        _ => return unsupported("CLAUDE_CONFIG_DIR needs normalising"),
-    };
+    let directory = resolved_config_dir(env)?;
+    let directory = directory.as_str();
     let path = env.cache_dir().join(format!("block-cache-{}.json", fingerprint(directory)));
     let now = env.clock_ms();
     if let Ok(bytes) = std::fs::read(&path) {

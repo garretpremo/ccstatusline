@@ -26,6 +26,8 @@ serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 memchr = "2"
 rustix = { version = "1", features = ["termios", "fs", "process"] }
 sha2 = "0.10"
+# The usage API client, without response decompression.
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 proptest = "1"
