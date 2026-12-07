@@ -58,6 +58,7 @@ comes after 30 seconds instead of the proxy's `Retry-After`.
 | Variable | Effect |
 |---|---|
 | `CCSTATUSLINE_RS_LEGACY` | Program to run as the original (default `ccstatusline`) |
+| `CCSTATUSLINE_RS_DECLINE_LOG` | File to note each handed-over render in: time, tab, reason |
 | `CCSTATUSLINE_RS_NO_DELEGATE` | Exit 97 with the reason instead of delegating (tests) |
 | `CCSTATUSLINE_RS_NOW_MS`, `CCSTATUSLINE_RS_MEMINFO` | Pin the clock and memory figures (tests) |
 

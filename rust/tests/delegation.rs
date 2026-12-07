@@ -55,6 +55,28 @@ fn renders_on_the_fast_path() {
 }
 
 #[test]
+fn handed_over_renders_are_noted_when_a_log_is_named() {
+    let fixture = Fixture::new("log", r#"{"version":4,"lines":[[{"id":"1","type":"jj-bookmarks"}]]}"#);
+    let log = fixture.root.join("declines.log");
+    for _ in 0..2 {
+        let output = fixture.run(&[], r#"{"session_id":"s"}"#, &[("CCSTATUSLINE_RS_DECLINE_LOG", log.to_str().unwrap())]);
+        assert_eq!(output.status.code(), Some(7));
+    }
+    let noted = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(noted.lines().count(), 2);
+    assert!(
+        noted.lines().all(|line| line.split_once('\t').is_some_and(|(seconds, reason)| seconds.parse::<u64>().is_ok() && reason == "widget type jj-bookmarks")),
+        "{noted}"
+    );
+    assert_eq!(std::fs::metadata(&log).unwrap().permissions().mode() & 0o777, 0o600);
+    // A render on the fast path notes nothing.
+    let fast = Fixture::new("log-fast", SIMPLE);
+    let fast_log = fast.root.join("declines.log");
+    fast.run(&[], r#"{"session_id":"s"}"#, &[("CCSTATUSLINE_RS_DECLINE_LOG", fast_log.to_str().unwrap())]);
+    assert!(!fast_log.exists());
+}
+
+#[test]
 fn declined_renders_go_to_the_original_unchanged() {
     let fixture = Fixture::new("delegate", r#"{"version":4,"lines":[[{"id":"1","type":"jj-bookmarks"}]]}"#);
     let payload = r#"{"session_id":"s","cwd":"/tmp"}"#;

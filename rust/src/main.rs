@@ -14,6 +14,19 @@ use ccstatusline_rust::env::Env;
 /// set, so the parity harness can tell a declined render from a wrong one.
 const DECLINED_EXIT_CODE: u8 = 97;
 
+/// Notes why a render was handed over, in the file `CCSTATUSLINE_RS_DECLINE_LOG`
+/// names: one line of seconds since the epoch, a tab and the reason.
+fn log_decline(reason: &str) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Some(path) = std::env::var_os("CCSTATUSLINE_RS_DECLINE_LOG") else {
+        return;
+    };
+    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+    if let Ok(mut log) = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(path) {
+        let _ = writeln!(log, "{seconds}\t{reason}");
+    }
+}
+
 fn exit_code(code: i32) -> ExitCode {
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
@@ -47,5 +60,6 @@ fn main() -> ExitCode {
         eprintln!("declined: {reason}");
         return ExitCode::from(DECLINED_EXIT_CODE);
     }
+    log_decline(&reason);
     exit_code(run_original(&arguments, Some(&input)))
 }
