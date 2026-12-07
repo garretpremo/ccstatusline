@@ -2,6 +2,7 @@
 //! finds it when Claude Code reports no reset time: from the timestamps in
 //! every recent transcript, with the answer kept in a cache both share.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -29,56 +30,78 @@ fn modified_ms(path: &Path) -> Option<i64> {
     i64::try_from((since_epoch.as_nanos() + 500_000) / 1_000_000).ok()
 }
 
+/// The directory links followed so far, each with where it leads.
+type Links = HashMap<PathBuf, PathBuf>;
+
+/// Whether following a directory link would go round in circles: a link
+/// above it, already followed, leads to the same place or to one inside the
+/// other. Such a tree is still walked once through the link before this stops it.
+fn is_recursive(link: &Path, target: &Path, root: &Path, links: &mut Links) -> bool {
+    let overlaps = |other: &Path| {
+        let (other, target) = (other.as_os_str().as_encoded_bytes(), target.as_os_str().as_encoded_bytes());
+        other.starts_with(target) || target.starts_with(other)
+    };
+    let found = link.ancestors().skip(1).take_while(|parent| *parent != root).any(|parent| links.get(parent).is_some_and(|other| overlaps(other)));
+    links.insert(link.to_path_buf(), target.to_path_buf());
+    found
+}
+
 /// Collects what the pattern `projects/**/*.jsonl` matches once the original's
 /// glob library has widened it to `projects/**/*.jsonl/**`: files named
 /// `*.jsonl`, and files under directories so named, on a path without hidden
-/// entries. `Ok(false)` when a matched file cannot be examined, which the
+/// entries. Links are followed, and what lies behind one is found under the
+/// link's own path. `false` when a matched file cannot be examined, which the
 /// original treats as finding no block.
-fn collect(directory: &Path, under_match: bool, files: &mut Vec<(PathBuf, i64)>) -> Fast<bool> {
+fn collect(directory: &Path, shown_as: &Path, under_match: bool, root: &Path, links: &mut Links, files: &mut Vec<(PathBuf, i64)>) -> bool {
     let Ok(entries) = std::fs::read_dir(directory) else {
-        return Ok(true);
+        return true;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let name = name.as_encoded_bytes();
-        if name.starts_with(b".") {
+        if name.as_encoded_bytes().starts_with(b".") {
             continue;
         }
-        let path = entry.path();
+        let shown = shown_as.join(&name);
         let Ok(kind) = entry.file_type() else {
             continue;
         };
-        let matches = under_match || name.ends_with(b".jsonl");
-        if kind.is_symlink() {
-            match std::fs::metadata(&path) {
-                Ok(target) if target.is_dir() => return unsupported("transcript directory behind a symbolic link"),
-                Ok(target) if !target.is_file() => continue,
-                Err(_) => continue,
-                Ok(_) => {}
+        let matches = under_match || name.as_encoded_bytes().ends_with(b".jsonl");
+        let is_file = if kind.is_symlink() {
+            // A link that leads nowhere is passed over.
+            let Some(target) = std::fs::canonicalize(entry.path()).ok().filter(|target| target.exists()) else {
+                continue;
+            };
+            if target.is_dir() {
+                if !is_recursive(&shown, &target, root, links) && !collect(&target, &shown, matches, root, links, files) {
+                    return false;
+                }
+                continue;
             }
+            true
         } else if kind.is_dir() {
-            if !collect(&path, matches, files)? {
-                return Ok(false);
+            if !collect(&entry.path(), &shown, matches, root, links, files) {
+                return false;
             }
             continue;
-        } else if !kind.is_file() {
-            continue;
-        }
-        if matches {
-            match modified_ms(&path) {
-                Some(modified) => files.push((path, modified)),
-                None => return Ok(false),
+        } else {
+            kind.is_file()
+        };
+        if is_file && matches {
+            match modified_ms(&shown) {
+                Some(modified) => files.push((shown, modified)),
+                None => return false,
             }
         }
     }
-    Ok(true)
+    true
 }
 
 /// Finds the start of the block `now` falls in, from the transcripts under the
 /// Claude configuration directory.
 fn find_block_start(claude_dir: &Path, now: i64) -> Fast<Option<i64>> {
     let mut files = Vec::new();
-    if !collect(&claude_dir.join("projects"), false, &mut files)? || files.is_empty() {
+    let root = claude_dir.join("projects");
+    if !collect(&root, &root, false, &root, &mut Links::new(), &mut files) || files.is_empty() {
         return Ok(None);
     }
     files.sort_by_key(|(_, modified)| std::cmp::Reverse(*modified));
@@ -215,6 +238,21 @@ mod tests {
         std::fs::write(project.join("notes.txt"), row(now - 4 * HOUR_MS, "")).unwrap();
         let first = now - 3 * HOUR_MS;
         assert_eq!(find_block_start(&home.join(".claude"), now).unwrap(), Some(first - first.rem_euclid(HOUR_MS)));
+        // A link to a directory is followed once; one that leads back up is not followed again.
+        let other = home.join("elsewhere");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("c.jsonl"), row(now - 200 * 60_000, "")).unwrap();
+        std::os::unix::fs::symlink(&other, project.join("linked")).unwrap();
+        std::os::unix::fs::symlink(&project, project.join("loop")).unwrap();
+        std::os::unix::fs::symlink(project.join("missing"), project.join("dangling.jsonl")).unwrap();
+        let mut files = Vec::new();
+        let root = home.join(".claude/projects");
+        assert!(collect(&root, &root, false, &root, &mut Links::new(), &mut files));
+        let mut found: Vec<String> = files.iter().map(|(path, _)| path.strip_prefix(&root).unwrap().to_str().unwrap().to_string()).collect();
+        found.sort();
+        assert_eq!(found, ["p/a.jsonl", "p/dir.jsonl/inner.txt", "p/linked/c.jsonl", "p/loop/a.jsonl", "p/loop/dir.jsonl/inner.txt", "p/loop/linked/c.jsonl"]);
+        let linked = now - 200 * 60_000;
+        assert_eq!(find_block_start(&home.join(".claude"), now).unwrap(), Some(linked - linked.rem_euclid(HOUR_MS)));
         // Nothing within the last block's length: no block.
         assert_eq!(find_block_start(&home.join(".claude"), now + 4 * HOUR_MS).unwrap(), None);
         let _ = std::fs::remove_dir_all(&home);

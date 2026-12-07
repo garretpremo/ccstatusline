@@ -761,6 +761,12 @@ def block_cases():
             item('reset-timer', id='hidden', metadata={'hide': 'no-data'}), sep(), command(show)]
     for name, tree in trees.items():
         cases.append(case(f'blocks/scan/{name}', [line], payload=payload, files={**fresh, **tree}, width='400'))
+    links = ('mkdir -p elsewhere/deep .claude/projects/p .claude/projects/q && ln -s "$PWD/elsewhere" .claude/projects/p/linked && ln -s "$PWD/.claude/projects/p" .claude/projects/p/loop'
+             ' && ln -s ../p .claude/projects/q/sibling && ln -s "$PWD/nowhere" .claude/projects/p/dangling.jsonl && ln -s "$PWD/elsewhere/deep/far.jsonl" .claude/projects/q/file-link.jsonl'
+             ' && ln -s "$PWD/elsewhere" .claude/projects/.hidden-link && ln -s "$PWD/elsewhere/deep" .claude/projects/q/named.jsonl')
+    for name, tree in {'through-directory-link': {'elsewhere/c.jsonl': rows(200 * 60)}, 'through-file-link': {'elsewhere/deep/far.jsonl': rows(100 * 60)}, 'nothing-behind-links': {},
+                       'in-and-behind': {'.claude/projects/p/a.jsonl': rows(30 * 60), 'elsewhere/c.jsonl': rows(4 * hour + 60), 'elsewhere/deep/notes.txt': rows(3 * hour)}}.items():
+        cases.append(case(f'blocks/links/{name}', [line], payload=payload, files={**fresh, **tree}, setup=links, width='400'))
     seed_file = 'mkdir -p .cache/ccstatusline && cat > ".cache/ccstatusline/block-cache-$(printf %s "$PWD/.claude" | sha256sum | cut -c1-16).json" <<EOF\n{}\nEOF'
     seeds = {
         'valid-start': json.dumps({'startTime': iso(-2 * hour, 'z'), 'configDir': '__DIR__'}),
