@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use ureq::tls::{parse_pem, Certificate, PemItem, RootCerts, TlsConfig};
 
 use crate::claude::{config_dir, resolved_config_dir};
 use crate::env::Env;
@@ -425,7 +426,7 @@ fn proxy_address(env: &Env) -> Fast<Option<ProxyAddress>> {
 
 /// Settings that change how Node reaches the API in ways this port does not follow.
 fn check_node_environment(env: &Env) -> Fast<()> {
-    for name in ["NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_USE_ENV_PROXY", "NODE_USE_SYSTEM_CA"] {
+    for name in ["NODE_OPTIONS", "NODE_USE_ENV_PROXY", "NODE_USE_SYSTEM_CA"] {
         if env.var(name).is_some() {
             return unsupported(format!("usage fetch under {name}"));
         }
@@ -462,12 +463,32 @@ fn parse_http_date_ms(text: &str) -> Option<i64> {
     parse_iso_utc_ms(&format!("{year}-{month:02}-{:02}T{time}Z", parse_int(day).filter(|day| (1..=31).contains(day))?))
 }
 
+/// Whom to trust, as Node decides it: the Mozilla roots, plus the
+/// certificates in the file `NODE_EXTRA_CA_CERTS` names when it can be read,
+/// and anyone at all under `NODE_TLS_REJECT_UNAUTHORIZED=0`.
+fn tls_config(env: &Env) -> TlsConfig {
+    let mut config = TlsConfig::builder().disable_verification(env.var("NODE_TLS_REJECT_UNAUTHORIZED") == Some("0"));
+    let extra: Vec<Certificate<'static>> = env
+        .var("NODE_EXTRA_CA_CERTS")
+        .and_then(|path| std::fs::read(path).ok())
+        .map(|pem| parse_pem(&pem).filter_map(|item| if let Ok(PemItem::Certificate(certificate)) = item { Some(certificate) } else { None }).collect())
+        .unwrap_or_default();
+    if !extra.is_empty() {
+        let shipped = webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().map(|root| Certificate::from_der(root.as_ref()).to_owned());
+        config = config.root_certs(RootCerts::new_with_certs(&shipped.chain(extra).collect::<Vec<_>>()));
+    }
+    config.build()
+}
+
 /// Asks the usage API, giving up after five seconds.
 fn fetch_from_api(token: &str, proxy: Option<&ProxyAddress>, env: &Env) -> Fetched {
+    // Node's own agent keeps connections alive; the agent it uses through a proxy does not.
+    let connection = if proxy.is_some() { "close" } else { "keep-alive" };
     let proxy =
         proxy.and_then(|address| ureq::Proxy::builder(ureq::ProxyProtocol::Http).host(&address.host).port(address.port).resolve_target(false).build().ok());
     let none = ureq::config::AutoHeaderValue::None;
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(tls_config(env))
         .proxy(proxy)
         .timeout_global(Some(API_TIMEOUT))
         .max_redirects(0)
@@ -481,7 +502,8 @@ fn fetch_from_api(token: &str, proxy: Option<&ProxyAddress>, env: &Env) -> Fetch
     let request = agent
         .get(format!("https://{API_HOST}/api/oauth/usage"))
         .header("Authorization", format!("Bearer {token}"))
-        .header("anthropic-beta", "oauth-2025-04-20");
+        .header("anthropic-beta", "oauth-2025-04-20")
+        .header("Connection", connection);
     let Ok(mut response) = request.call() else {
         return Fetched::Failed;
     };

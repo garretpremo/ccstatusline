@@ -27,13 +27,30 @@ Separators, flex separators, `custom-text` and `custom-command`, plus `model`,
 ## What it hands to the original
 
 Any other widget type, Powerline mode, gradients, number-format overrides, a
-detached `HEAD`, a remote URL that needs a real URL parser, a
-repository whose own config defines filter drivers, a stale usage cache (the
-original refreshes it), settings older than version 4, and any command-line
+remote URL that needs a real URL parser, a repository whose own config
+defines filter drivers, settings older than version 4, and any command-line
 argument other than `--config <path>`.
 
 Custom commands run after every other widget has rendered, so a render that
 is handed over rarely runs one twice.
+
+## Usage from the API
+
+Like the original, it reads the OAuth login in
+`<Claude config dir>/.credentials.json` and asks
+`api.anthropic.com/api/oauth/usage` for what the status payload lacks, at most
+once in three minutes per profile, sharing the original's cache and lock
+files under `~/.cache/ccstatusline`. The token goes nowhere else: only a
+fingerprint of it is written to disk.
+
+It honors `HTTPS_PROXY` (a plain `[http://]host[:port]`), `NO_PROXY`,
+`NODE_EXTRA_CA_CERTS` and `NODE_TLS_REJECT_UNAUTHORIZED=0` as Node does, and
+hands the render over when `HTTPS_PROXY` has any other form or
+`NODE_OPTIONS`, `NODE_USE_ENV_PROXY` or `NODE_USE_SYSTEM_CA` is set.
+
+One known difference: a proxy that itself answers the `CONNECT` with 429 is a
+rate limit to the original and a failed request here, so the next attempt
+comes after 30 seconds instead of the proxy's `Retry-After`.
 
 ## Environment
 

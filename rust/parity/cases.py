@@ -858,8 +858,109 @@ def usage_fetch_cases():
     return cases
 
 
+API_ENV = {'HTTPS_PROXY': '__API_PROXY__', 'NODE_EXTRA_CA_CERTS': '__API_CA__'}
+
+
+def usage_api_scenarios():
+    """What the fake usage API answers, by the name a case's access token starts with."""
+    from fake_api import chunked_answer, json_answer
+
+    def http_date(seconds):
+        import datetime
+        return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime('%a, %d %b %Y %H:%M:%S GMT')
+
+    def api_time(seconds):
+        import datetime
+        return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.632601+00:00')
+
+    now_s = NOW_MS / 1000
+    session, weekly = {'utilization': 37.5, 'resets_at': iso(7200)}, {'utilization': 12, 'resets_at': iso(300_000)}
+    flat = {'five_hour': session, 'seven_day': weekly, 'seven_day_sonnet': None, 'seven_day_opus': {'utilization': 4.25, 'resets_at': iso(200_000)}, 'seven_day_oauth_apps': None, 'iguana_necktie': None,
+            'extra_usage': {'is_enabled': True, 'monthly_limit': 5000, 'used_credits': 1234.5, 'utilization': 24.69, 'currency': 'USD'}}
+    limits_shape = {'limits': [{'kind': None}, {'kind': 'other', 'percent': 1}, {'kind': 'session', 'percent': 55, 'resets_at': iso(4000)}, {'kind': 'session', 'percent': 99, 'resets_at': iso(1)},
+                               {'kind': 'weekly_all', 'percent': 20.5, 'resets_at': iso(90_000)}, {'kind': 'weekly_scoped', 'percent': 0, 'resets_at': None, 'scope': {'model': {'display_name': 'Claude Fable'}}},
+                               {'kind': 'weekly_scoped', 'percent': 7, 'resets_at': iso(80_000), 'scope': {'model': {'display_name': 'SONNET 5'}}}, {'kind': 'weekly_scoped', 'percent': 9, 'scope': 5},
+                               {'kind': 'weekly_scoped', 'percent': 3, 'scope': {'model': {'display_name': 5}}}, {'kind': 'weekly_scoped', 'percent': 2, 'scope': {'model': None}}]}
+    bodies = {
+        'flat': flat,
+        'limits': limits_shape,
+        'limits-over-nulls': {'five_hour': None, 'seven_day': None, **limits_shape},
+        'placeholders': {'limits': [{'kind': 'session', 'percent': 0, 'resets_at': None}, {'kind': 'weekly_all', 'percent': 3, 'resets_at': None}]},
+        'reset-from-bucket': {'five_hour': {'resets_at': iso(5000)}, 'seven_day': {'utilization': None, 'resets_at': None}, 'limits': [{'kind': 'session', 'percent': 31}, {'kind': 'weekly_all', 'percent': 0, 'resets_at': iso(7000)}]},
+        'null-buckets': {'five_hour': None, 'seven_day': None},
+        'session-only': {'five_hour': {'utilization': 100, 'resets_at': iso(600)}},
+        'weekly-only': {'seven_day': {'utilization': 64.449}},
+        'no-windows': {'extra_usage': {'is_enabled': False}},
+        'text-percent': {'five_hour': {'utilization': '37'}, 'seven_day': weekly},
+        'numeric-reset': {'five_hour': {'utilization': 37, 'resets_at': 5}, 'seven_day': weekly},
+        'array-bucket': {'five_hour': [], 'seven_day': weekly},
+        'bad-limit': {**flat, 'limits': [5]},
+        'bad-limit-kind': {**flat, 'limits': [{'kind': 5}]},
+        'bad-limits': {**flat, 'limits': {}},
+        'bad-extra': {**flat, 'extra_usage': {'is_enabled': 'yes'}},
+        'bad-opus': {**flat, 'seven_day_opus': 5},
+        'array': [],
+        'null': None,
+        'odd-values': {'five_hour': {'utilization': 1e21, 'resets_at': 'tomorrow'}, 'seven_day': {'utilization': 0.1 + 0.2, 'resets_at': iso(9000, 'z')}, 'extra_usage': {'currency': chr(0x20ac) + chr(0x1f600), 'used_credits': -0.0}},
+        'negative': {'five_hour': {'utilization': -5, 'resets_at': iso(-10)}, 'seven_day': {'utilization': 250, 'resets_at': iso(-1)}},
+    }
+    scenarios = {name: (lambda _, body=body: json_answer(body)) for name, body in bodies.items()}
+    scenarios.update({
+        'chunked': lambda _: chunked_answer(flat),
+        'not-json': lambda _: json_answer(b'<html>not json</html>'),
+        'empty': lambda _: json_answer(b''),
+        'invalid-utf8': lambda _: json_answer(b'{"five_hour":{"utilization":5},"extra_usage":{"currency":"\xff\xfe"}}'),
+        '429-seconds': lambda _: json_answer({'error': 'slow down'}, '429 Too Many Requests', ['Retry-After: 120']),
+        '429-padded': lambda _: json_answer(b'', '429 Too Many Requests', ['Retry-After:   045  ']),
+        '429-zero': lambda _: json_answer(b'', '429 Too Many Requests', ['Retry-After: 0']),
+        '429-none': lambda _: json_answer(b'', '429 Too Many Requests'),
+        '429-words': lambda _: json_answer(b'', '429 Too Many Requests', ['Retry-After: soon']),
+        '429-fraction': lambda _: json_answer(b'', '429 Too Many Requests', ['Retry-After: 1.5']),
+        '429-date': lambda _: json_answer(b'', '429 Too Many Requests', [f'Retry-After: {http_date(now_s + 90)}']),
+        '429-date-passed': lambda _: json_answer(b'', '429 Too Many Requests', [f'Retry-After: {http_date(now_s - 90)}']),
+        '429-iso-date': lambda _: json_answer(b'', '429 Too Many Requests', [f'Retry-After: {iso(75.5, "z")}']),
+        '429-twice': lambda _: json_answer(b'', '429 Too Many Requests', ['Retry-After: 40', 'Retry-After: 900']),
+        '500': lambda _: json_answer(flat, '500 Internal Server Error'),
+        '401': lambda _: json_answer({'error': {'type': 'authentication_error'}}, '401 Unauthorized'),
+        '204': lambda _: b'HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n',
+        '302': lambda _: b'HTTP/1.1 302 Found\r\nLocation: https://api.anthropic.com/api/oauth/usage2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n',
+        'hangup': lambda _: b'',
+        'silent': 7,
+        'now': lambda arrived: json_answer({'five_hour': {'utilization': 37.5, 'resets_at': api_time(arrived + 7200)}, 'seven_day': {'utilization': 12, 'resets_at': api_time(arrived + 300_000)}}),
+        '429-now': lambda _: json_answer(b'', '429 Too Many Requests', ['Retry-After: 120']),
+    })
+    return scenarios
+
+
+def usage_api_cases():
+    """The usage fetch reaching an API: what each answer becomes on screen and in the cache and lock files."""
+    cases = []
+    stale = usage_state('json', {'sessionUsage': 61.5, 'sessionResetAt': iso(7200), 'weeklyUsage': 12, 'weeklyResetAt': iso(300_000), 'tokenHash': token_hash('refresh-token-1')}, age_s=400)
+    for name in usage_api_scenarios():
+        if name in ('now', '429-now'):
+            continue
+        login = credentials(access=f'{name}~__ASKER__')
+        cases.append(case(f'usage-api/{name}', [FETCH_LINE], files=login, env=API_ENV, width='900'))
+        cases.append(case(f'usage-api/{name}/stale-cache', [FETCH_LINE], files={**login, **stale}, env=API_ENV, width='900'))
+    idle = {'transcripts/t.jsonl': jsonl([assistant(-2000, 'm1', usage(1, 2))])}
+    for name in ('flat', 'limits', 'negative', 'session-only', '500', '429-seconds'):
+        login = credentials(access=f'{name}~__ASKER__')
+        cases.append(case(f'usage-api/{name}/idle-session', [FETCH_LINE], payload={**limits(25, 7200, 11, 300_000), 'transcript_path': '__HOME__/transcripts/t.jsonl'}, files={**login, **idle}, env=API_ENV, width='900'))
+        cases.append(case(f'usage-api/{name}/only-session', [[item('session-usage'), sep(), command(USAGE_FILES)]], files=login, env=API_ENV, width='900'))
+        cases.append(case(f'usage-api/{name}/only-timer', [[item('reset-timer'), sep(), command(USAGE_FILES)]], files=login, env=API_ENV, width='900'))
+    cases.append(case('usage-api/untrusted', [FETCH_LINE], files=credentials(access='flat~__ASKER__'), env={'HTTPS_PROXY': '__API_PROXY__'}, width='900'))
+    cases.append(case('usage-api/unverified', [FETCH_LINE], files=credentials(access='flat~__ASKER__'), env={'HTTPS_PROXY': '__API_PROXY__', 'NODE_TLS_REJECT_UNAUTHORIZED': '0'}, width='900'))
+    cases.append(case('usage-api/missing-authority-file', [FETCH_LINE], files=credentials(access='flat~__ASKER__'), env={'HTTPS_PROXY': '__API_PROXY__', 'NODE_EXTRA_CA_CERTS': '/nonexistent/ca.pem'}, width='900'))
+    cases.append(case('usage-api/empty-authority-file', [FETCH_LINE], files={**credentials(access='flat~__ASKER__'), 'empty.pem': 'nothing here'}, env={'HTTPS_PROXY': '__API_PROXY__', 'NODE_EXTRA_CA_CERTS': '__HOME__/empty.pem'}, width='900'))
+    line = [item('session-usage'), sep(), item('weekly-usage'), sep(), item('reset-timer')]
+    dead = {'HTTPS_PROXY': 'http://127.0.0.1:9'}
+    for name in ('now', '429-now'):
+        cases.append({**case(f'usage-shared/{name}', [line], files=credentials(access=f'{name}~__ASKER__')), 'shared_cache': True, 'realtime': True, 'shared_env': (API_ENV, dead)})
+    return cases
+
+
 def all_cases():
-    cases = layout_cases() + widget_cases() + transcript_cases() + effort_cases() + git_cases() + usage_cases() + command_cases() + unicode_cases() + block_cases() + usage_fetch_cases()
+    cases = layout_cases() + widget_cases() + transcript_cases() + effort_cases() + git_cases() + usage_cases() + command_cases() + unicode_cases() + block_cases() + usage_fetch_cases() + usage_api_cases()
     names = [entry['name'] for entry in cases]
     assert len(names) == len(set(names)), 'duplicate case names'
     return cases

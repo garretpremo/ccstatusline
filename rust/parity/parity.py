@@ -15,6 +15,8 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -27,9 +29,31 @@ DECLINED_EXIT_CODE = 97
 
 sys.path.insert(0, str(ROOT / 'parity'))
 import cases as case_definitions  # noqa: E402
+import fake_api  # noqa: E402
+
+DEAD_PROXY = 'http://127.0.0.1:9'
+_api = None
+_api_guard = threading.Lock()
 
 
-def write_home(home: Path, case: dict) -> None:
+def api():
+    """The fake usage API, started when the first case needs it."""
+    global _api
+    with _api_guard:
+        if _api is None:
+            _api = fake_api.FakeApi(WORK / 'fake-api', case_definitions.usage_api_scenarios())
+        return _api
+
+
+def api_environment(variables: dict) -> dict:
+    """Points a case's environment at the fake usage API where it asks for it."""
+    if not any('__API_' in value for value in variables.values()):
+        return variables
+    server = api()
+    return {name: value.replace('__API_PROXY__', f'http://127.0.0.1:{server.port}').replace('__API_CA__', str(server.authority)) for name, value in variables.items()}
+
+
+def write_home(home: Path, case: dict, asker: str = '') -> None:
     """Creates the isolated home directory a case renders in."""
     if home.exists():
         shutil.rmtree(home)
@@ -41,7 +65,7 @@ def write_home(home: Path, case: dict) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         wrapped = isinstance(spec, dict) and 'content' in spec
         content = spec['content'] if wrapped else spec
-        target.write_text((content if isinstance(content, str) else json.dumps(content)).replace('__HOME__', str(home)))
+        target.write_text((content if isinstance(content, str) else json.dumps(content)).replace('__HOME__', str(home)).replace('__ASKER__', asker))
         age = spec.get('age_s', 0) if wrapped else 0
         os.utime(target, (now_s - age, now_s - age))
     if case.get('setup'):
@@ -63,20 +87,24 @@ def run_shared_cache_case(index, case):
     settings_path = work / 'settings.json'
     no_git = work / 'bin'
     outcomes = {}
+    # A case about files written now is rendered at the real time, since their dates are real.
+    now_ms = int(time.time() * 1000) if case.get('realtime') else case['now_ms']
     for first in ('legacy', 'rust'):
-        write_home(home, case)
+        write_home(home, case, f'{index}~{first}')
         settings_path.write_text(json.dumps(case['settings']))
         shutil.rmtree(no_git, ignore_errors=True)
         no_git.mkdir(parents=True)
         os.symlink(shutil.which('node'), no_git / 'node')
         outputs = []
         for position, side in enumerate((first, 'rust' if first == 'legacy' else 'legacy')):
-            env = {'HOME': str(home), 'PATH': os.environ['PATH'] if position == 0 else str(no_git), 'LANG': 'C.UTF-8', 'TZ': 'UTC', 'CCSTATUSLINE_WIDTH': '200'}
+            env = {'HOME': str(home), 'PATH': os.environ['PATH'] if position == 0 else str(no_git), 'LANG': 'C.UTF-8', 'TZ': 'UTC', 'CCSTATUSLINE_WIDTH': '200',
+                   'HTTPS_PROXY': DEAD_PROXY}
+            env.update(api_environment(case.get('shared_env', ({}, {}))[position]))
             if side == 'legacy':
-                env['FAKE_NOW_MS'] = str(case['now_ms'])
+                env['FAKE_NOW_MS'] = str(now_ms)
                 command = [shutil.which('node'), '-r', str(PRELOAD), str(LEGACY), '--config', str(settings_path)]
             else:
-                env.update({'CCSTATUSLINE_RS_NOW_MS': str(case['now_ms']), 'CCSTATUSLINE_RS_NO_DELEGATE': '1'})
+                env.update({'CCSTATUSLINE_RS_NOW_MS': str(now_ms), 'CCSTATUSLINE_RS_NO_DELEGATE': '1'})
                 command = [str(RUST), '--config', str(settings_path)]
             outputs.append(run(command, env, payload, home))
         outcomes[first] = outputs
@@ -98,7 +126,7 @@ def run_case(index_and_case):
         # Both sides get a home of the same name, in turn, so paths under it print alike.
         home = work / 'home'
         payload = raw_payload.replace(b'__HOME__', str(home).encode())
-        write_home(home, case)
+        write_home(home, case, f'{index}~{side}')
         settings_path = home / 'settings.json'
         settings = case['settings']
         settings_path.write_text(settings if isinstance(settings, str) else json.dumps(settings))
@@ -111,10 +139,10 @@ def run_case(index_and_case):
             'LANG': 'C.UTF-8',
             'TZ': case.get('tz', 'UTC'),
             # No case may reach the network: the usage API is behind a dead local proxy.
-            'HTTPS_PROXY': 'http://127.0.0.1:9',
-            'https_proxy': 'http://127.0.0.1:9',
+            'HTTPS_PROXY': DEAD_PROXY,
+            'https_proxy': DEAD_PROXY,
         }
-        env.update({name: value.replace('__HOME__', str(home)) for name, value in case.get('env', {}).items()})
+        env.update(api_environment({name: value.replace('__HOME__', str(home)) for name, value in case.get('env', {}).items()}))
         cwd = Path(case['cwd']) if case.get('cwd') else home
         if side == 'legacy':
             env.update({'FAKE_NOW_MS': str(case['now_ms']), 'FAKE_MEM_TOTAL': str(total_kb * 1024), 'FAKE_MEM_FREE': str(available_kb * 1024)})
@@ -126,6 +154,9 @@ def run_case(index_and_case):
     legacy, rust = results['legacy'], results['rust']
     if rust[0] == DECLINED_EXIT_CODE:
         return {'name': case['name'], 'status': 'declined', 'reason': rust[2].strip()}
+    if _api is not None and api().requests_of(f'{index}~legacy') != api().requests_of(f'{index}~rust'):
+        asked = {side: json.dumps(api().requests_of(f'{index}~{side}')) for side in ('legacy', 'rust')}
+        return {'name': case['name'], 'status': 'MISMATCH', 'legacy': 'asked ' + asked['legacy'], 'rust': 'asked ' + asked['rust'], 'rust_stderr': rust[2], 'legacy_stderr': legacy[2], 'work': str(work)}
     if legacy[0] == rust[0] and legacy[1] == rust[1]:
         shutil.rmtree(work, ignore_errors=True)
         return {'name': case['name'], 'status': 'pass', 'output': legacy[1].decode('utf-8', 'replace'), 'exit': legacy[0]}

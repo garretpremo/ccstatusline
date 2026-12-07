@@ -28,6 +28,8 @@ rustix = { version = "1", features = ["termios", "fs", "process"] }
 sha2 = "0.10"
 # The usage API client, without response decompression.
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+# The same Mozilla roots as certificates, to extend with NODE_EXTRA_CA_CERTS.
+webpki-root-certs = "1"
 
 [dev-dependencies]
 proptest = "1"
