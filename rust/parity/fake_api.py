@@ -22,7 +22,7 @@ def make_certificates(directory: Path):
     """Creates a certificate authority and a certificate for the API host; returns (authority, chain, key)."""
     directory.mkdir(parents=True, exist_ok=True)
     authority, authority_key, chain, key, request = (directory / name for name in ('ca.pem', 'ca.key', 'server.pem', 'server.key', 'server.csr'))
-    if not chain.exists():
+    if not chain.exists() or subprocess.run(['openssl', 'x509', '-checkend', '3600', '-noout', '-in', str(chain)], capture_output=True).returncode:
         quiet = {'check': True, 'capture_output': True}
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=ccstatusline parity test authority', '-keyout', str(authority_key), '-out', str(authority)], **quiet)
         subprocess.run(['openssl', 'req', '-newkey', 'rsa:2048', '-nodes', '-subj', f'/CN={API_HOST}', '-keyout', str(key), '-out', str(request)], **quiet)
