@@ -3,9 +3,11 @@
 //! option only the original implements.
 
 mod basic;
+mod cache;
 mod command;
 mod compaction;
 mod context_bar;
+mod context_size;
 mod cwd;
 mod effort;
 mod git;
@@ -114,11 +116,11 @@ pub fn default_color(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "custom-text" | "custom-command" | "tokens-output" => "white",
         "model" | "claude-session-id" | "free-memory" | "tokens-cached" | "tokens-total" | "git-ahead-behind" | "output-style" => "cyan",
-        "version" | "terminal-width" => "brightBlack",
-        "vim-mode" => "green",
+        "version" | "terminal-width" | "context-length" | "context-window" => "brightBlack",
+        "vim-mode" | "cache-read" => "green",
         "fast-mode" | "worktree-mode" | "worktree-name" | "worktree-branch" | "worktree-original-branch" => "yellow",
         "current-working-dir" | "tokens-input" | "context-bar" => "blue",
-        "compaction-counter" | "git-changes" | "session-clock" => "yellow",
+        "compaction-counter" | "git-changes" | "session-clock" | "cache-write" => "yellow",
         "session-usage" | "weekly-usage" | "reset-timer" => "brightBlue",
         "thinking-effort" | "git-branch" => "magenta",
         _ => return None,
@@ -134,7 +136,6 @@ pub fn check_item(item: &Item) -> Fast<()> {
         return unsupported(format!("widget type {}", item.kind));
     }
     match item.kind.as_str() {
-        "compaction-counter" => compaction::check(item),
         "thinking-effort" => effort::check(item),
         _ => Ok(()),
     }
@@ -170,6 +171,9 @@ pub fn render(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
         "free-memory" => memory::render(item, context),
         "tokens-input" | "tokens-output" | "tokens-cached" | "tokens-total" => tokens::render(item, context),
         "context-bar" => context_bar::render(item, context),
+        "context-length" => context_size::length(item, context),
+        "context-window" => context_size::window(item, context),
+        "cache-read" | "cache-write" => cache::render(item, context),
         "compaction-counter" => compaction::render(item, context),
         "thinking-effort" => effort::render(item, context),
         "git-branch" => git::branch(item, context),

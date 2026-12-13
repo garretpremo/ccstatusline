@@ -177,10 +177,10 @@ fn build_elements<'a>(items: &'a [Item], contents: &[String], settings: &Setting
                 dim: item.dim,
                 keep_colored_runs: false,
             };
-            if settings.inherit_separator_colors && item.color.is_none() && item.background.is_none() {
+            if settings.inherit_separator_colors && item.own_color().is_none() && item.own_background().is_none() {
                 let source = &items[anchor];
                 style = Style {
-                    foreground: Some(source.color.as_deref().unwrap_or_else(|| item_default_color(source))),
+                    foreground: Some(source.own_color().unwrap_or_else(|| item_default_color(source))),
                     background: source.background.as_deref(),
                     bold: source.bold,
                     dim: source.dim,
@@ -244,8 +244,7 @@ fn finish_elements(elements: &[Element<'_>], settings: &Settings) -> Vec<Option<
             && previous.is_some_and(|previous| previous.kind != Kind::Flex && !previous.merges_with_next);
         if let (true, Some(previous)) = (add_separator, previous) {
             finished.push(Some(if settings.inherit_separator_colors {
-                let own_color = previous.item.color.as_deref();
-                let foreground = own_color.or_else(|| (previous.kind == Kind::Widget).then(|| item_default_color(previous.item)));
+                let foreground = previous.item.own_color().or_else(|| (previous.kind == Kind::Widget).then(|| item_default_color(previous.item)));
                 let style = Style {
                     foreground,
                     background: previous.item.background.as_deref(),
@@ -268,7 +267,7 @@ fn finish_elements(elements: &[Element<'_>], settings: &Settings) -> Vec<Option<
                 let next = elements.get(index + 1);
                 let omit_leading = previous.is_some_and(|previous| previous.item.merge == Merge::NoPadding && previous.merges_with_next);
                 let omit_trailing = element.item.merge == Merge::NoPadding && element.merges_with_next && next.is_some_and(|next| next.kind == Kind::Widget);
-                let background = element.item.background.as_deref();
+                let background = element.item.own_background();
                 let pad = |side: &str, omit: bool| -> String {
                     if omit || side.is_empty() {
                         String::new()

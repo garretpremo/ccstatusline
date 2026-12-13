@@ -3,9 +3,10 @@
 use super::tokens::format_tokens;
 use super::Context;
 use crate::settings::Item;
-use crate::unsupported::{unsupported, Fast};
+use crate::unsupported::Fast;
 
 const ICON: char = '\u{21bb}';
+const NERD_FONT_ICON: char = '\u{f021}';
 
 fn format(item: &Item) -> &str {
     match item.meta("format") {
@@ -14,12 +15,14 @@ fn format(item: &Item) -> &str {
     }
 }
 
-/// Declines the Nerd Font icon, a private-use glyph this port does not measure.
-pub fn check(item: &Item) -> Fast<()> {
+/// The glyph before the count. Only the icon format draws one, so only there
+/// does `metadata.nerdFont` swap it.
+fn icon(item: &Item) -> char {
     if item.flag("nerdFont") && format(item) == "icon-space-number" {
-        return unsupported("Nerd Font compaction icon");
+        NERD_FONT_ICON
+    } else {
+        ICON
     }
-    Ok(())
 }
 
 /// Renders the widget.
@@ -46,7 +49,7 @@ pub fn render(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
     let mut output = match format(item) {
         "text-and-number" => format!("Compactions: {}", stats.count),
         "number" => stats.count.to_string(),
-        _ => format!("{ICON} {}", stats.count),
+        _ => format!("{} {}", icon(item), stats.count),
     };
     if item.flag("showTriggers") {
         let parts: Vec<String> = [(stats.auto, "auto"), (stats.manual, "manual"), (stats.unknown, "unknown")]
@@ -89,8 +92,10 @@ mod tests {
         assert_eq!(render(r#","metadata":{"format":"number","showReclaimed":"true","symbolReclaimed":""}"#).unwrap().unwrap(), "3 230.0k");
         assert_eq!(render(r#","metadata":{"metric":"auto"}"#).unwrap().unwrap(), "1");
         assert_eq!(render(r#","metadata":{"metric":"reclaimed"}"#).unwrap().unwrap(), "230.0k");
-        assert!(render(r#","metadata":{"nerdFont":"true"}"#).is_err());
-        assert!(render(r#","metadata":{"nerdFont":"true","format":"number"}"#).is_ok());
+        assert_eq!(render(r#","metadata":{"nerdFont":"true"}"#).unwrap().unwrap(), "\u{f021} 3");
+        assert_eq!(render(r#","metadata":{"nerdFont":"true","format":"number"}"#).unwrap().unwrap(), "3");
+        assert_eq!(render(r#","metadata":{"nerdFont":"true","format":"text-and-number"}"#).unwrap().unwrap(), "Compactions: 3");
+        assert_eq!(render(r#","metadata":{"nerdFont":"false"}"#).unwrap().unwrap(), "\u{21bb} 3");
         std::fs::remove_file(&path).unwrap();
 
         let none = |extra: &str| render_with(&format!(r#"{{"id":"1","type":"compaction-counter"{extra}}}"#), "{}", &env()).unwrap();

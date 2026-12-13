@@ -87,10 +87,11 @@ fn nearest_ansi256(rgb: [u8; 3]) -> u8 {
     nearest
 }
 
-/// Checks a color setting is one this port renders: a known name, `ansi256:N`
-/// or `hex:RRGGBB`. Gradients and anything unrecognised decline.
+/// Checks a color setting is one this port renders: a known name, `ansi256:N`,
+/// `hex:RRGGBB`, or the empty string, which names no color. Gradients and
+/// anything unrecognised decline.
 pub fn check_spec(spec: &str) -> Fast<()> {
-    let known = named(spec).is_some() || spec.starts_with("ansi256:") || spec.starts_with("hex:");
+    let known = spec.is_empty() || named(spec).is_some() || spec.starts_with("ansi256:") || spec.starts_with("hex:");
     if known {
         Ok(())
     } else {
@@ -291,6 +292,8 @@ mod tests {
         assert!(check_spec("gradient:rainbow").is_err());
         assert!(check_spec("bgCyan").is_ok());
         assert!(check_spec("hex:000000").is_ok());
+        assert!(check_spec("").is_ok());
+        assert!(check_spec("nope").is_err());
     }
 
     #[test]

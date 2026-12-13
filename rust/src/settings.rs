@@ -75,6 +75,17 @@ impl Item {
         self.meta("hide").is_some_and(|list| list.split(',').any(|entry| trim(entry) == key))
     }
 
+    /// The foreground color the item names. An empty setting names none: where
+    /// the original asks whether an item has a color, it has not.
+    pub fn own_color(&self) -> Option<&str> {
+        self.color.as_deref().filter(|spec| !spec.is_empty())
+    }
+
+    /// The background color the item names; an empty setting names none.
+    pub fn own_background(&self) -> Option<&str> {
+        self.background.as_deref().filter(|spec| !spec.is_empty())
+    }
+
     /// Whether this is a `custom-command` item.
     pub fn is_command(&self) -> bool {
         self.kind == COMMAND_KIND

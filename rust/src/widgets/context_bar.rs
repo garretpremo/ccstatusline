@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::tokens::{context_window_number, format_tokens};
+use super::tokens::{context_window_number, format_tokens, usage_count};
 use super::{labeled, Context};
 use crate::jsnum::to_fixed;
 use crate::settings::Item;
@@ -38,11 +38,10 @@ pub fn bar_with_cursor(percent: f64, width: usize, filled: char, empty: char, cu
 /// tokens), else what the used percentage implies.
 fn context_length_from_payload(context: &Context<'_>) -> Option<f64> {
     let window = context.status.section("context_window")?;
-    let clamp = |value: Option<&Value>| value.and_then(Value::as_f64).filter(|number| number.is_finite()).map_or(0.0, |number| number.max(0.0));
     match window.get("current_usage") {
         Some(Value::Number(number)) => number.as_f64().filter(|value| value.is_finite()).map(|value| value.max(0.0)),
         Some(Value::Object(usage)) => {
-            Some(clamp(usage.get("input_tokens")) + clamp(usage.get("cache_creation_input_tokens")) + clamp(usage.get("cache_read_input_tokens")))
+            Some(usage_count(usage, "input_tokens") + usage_count(usage, "cache_creation_input_tokens") + usage_count(usage, "cache_read_input_tokens"))
         }
         _ => None,
     }
@@ -52,8 +51,17 @@ fn context_length_from_payload(context: &Context<'_>) -> Option<f64> {
     })
 }
 
-/// The context window size the bar measures against.
-fn max_tokens(context: &Context<'_>) -> Fast<f64> {
+/// Tokens in context: what the payload says, else what the transcript's
+/// latest usage adds up to. `None` when neither source exists.
+pub(super) fn context_length(context: &Context<'_>) -> Fast<Option<f64>> {
+    match context_length_from_payload(context) {
+        Some(used) => Ok(Some(used)),
+        None => Ok(context.analysis()?.map(|analysis| analysis.tokens.context_length)),
+    }
+}
+
+/// The context window size: always above zero.
+pub(super) fn max_tokens(context: &Context<'_>) -> Fast<f64> {
     if context.env.vars.contains_key("CCSTATUSLINE_CONTEXT_WINDOW_SIZE") || context.env.vars.contains_key("CCSTATUSLINE_CONTEXT_SIZE_FALLBACK") {
         return unsupported("context window size override");
     }
@@ -70,11 +78,7 @@ fn max_tokens(context: &Context<'_>) -> Fast<f64> {
 /// Renders the widget.
 pub fn render(item: &Item, context: &Context<'_>) -> Fast<Option<String>> {
     let total = max_tokens(context)?;
-    let used = match context_length_from_payload(context) {
-        Some(used) => Some(used),
-        None => context.analysis()?.map(|analysis| analysis.tokens.context_length),
-    };
-    let Some(used) = used.filter(|_| total > 0.0) else {
+    let Some(used) = context_length(context)?.filter(|_| total > 0.0) else {
         return Ok(None);
     };
     let percent = (used / total * 100.0).clamp(0.0, 100.0);

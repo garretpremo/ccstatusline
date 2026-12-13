@@ -1,8 +1,11 @@
 //! The token count widgets (`tokens-input`, `tokens-output`, `tokens-cached`,
 //! `tokens-total`) and the formatting they share with other widgets.
 
+use serde_json::Value;
+
 use super::{labeled, Context};
 use crate::jsnum::to_fixed;
+use crate::json::Object;
 use crate::settings::Item;
 use crate::unsupported::{unsupported, Fast};
 
@@ -21,6 +24,12 @@ pub fn format_tokens(count: f64, k_decimals: usize) -> Fast<String> {
     } else {
         unsupported("fractional token count")
     }
+}
+
+/// A token count from a usage object: anything but a finite number counts as
+/// zero, and a negative count as zero too.
+pub fn usage_count(usage: &Object, key: &str) -> f64 {
+    usage.get(key).and_then(Value::as_f64).filter(|count| count.is_finite()).map_or(0.0, |count| count.max(0.0))
 }
 
 /// A number from the payload's `context_window`, clamped to non-negative.

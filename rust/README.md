@@ -20,6 +20,7 @@ It reads the same `~/.config/ccstatusline/settings.json`, so keep using
 Separators, flex separators, `custom-text` and `custom-command`, plus `model`,
 `claude-session-id`, `current-working-dir`, `free-memory`, `thinking-effort`,
 `git-branch`, `git-ahead-behind`, `git-changes`, `context-bar`,
+`context-length`, `context-window`, `cache-read`, `cache-write`,
 `tokens-input`, `tokens-output`, `tokens-cached`, `tokens-total`,
 `compaction-counter`, `session-usage`, `weekly-usage`, `reset-timer`,
 `session-clock`, `output-style`, `version`, `vim-mode`, `fast-mode`,

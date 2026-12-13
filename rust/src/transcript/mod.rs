@@ -26,6 +26,10 @@ pub struct Tokens {
     pub output: f64,
     /// Cache read plus cache creation tokens.
     pub cached: f64,
+    /// Tokens served from the cache.
+    pub cache_read: f64,
+    /// Tokens written to the cache.
+    pub cache_creation: f64,
     /// Input, output and cached together.
     pub total: f64,
     /// Tokens the next turn re-reads.
@@ -186,7 +190,15 @@ impl TokenState {
             context(self.totals.recent_main).unwrap_or(0.0)
         };
         let cached = self.totals.cache_read + self.totals.cache_creation;
-        Tokens { input: self.totals.input, output: self.totals.output, cached, total: self.totals.input + self.totals.output + cached, context_length }
+        Tokens {
+            input: self.totals.input,
+            output: self.totals.output,
+            cached,
+            cache_read: self.totals.cache_read,
+            cache_creation: self.totals.cache_creation,
+            total: self.totals.input + self.totals.output + cached,
+            context_length,
+        }
     }
 }
 
@@ -420,7 +432,10 @@ mod tests {
     fn totals_durations_and_compactions() {
         let text = [USER, A1, BOUNDARY, A2].join("\n");
         let analysis = both(&text, Options { session_duration: true, effort: false });
-        assert_eq!(analysis.tokens, Tokens { input: 12.0, output: 8.0, cached: 101.0, total: 121.0, context_length: 2.0 });
+        assert_eq!(
+            analysis.tokens,
+            Tokens { input: 12.0, output: 8.0, cached: 101.0, cache_read: 100.0, cache_creation: 1.0, total: 121.0, context_length: 2.0 }
+        );
         assert_eq!(analysis.compaction, Compaction { count: 1, auto: 1, manual: 0, unknown: 0, tokens_reclaimed: 800.0 });
         assert_eq!(analysis.session_duration.as_deref(), Some("1hr 30m"));
         assert_eq!(both(USER, Options { session_duration: true, effort: false }).session_duration.as_deref(), Some("<1m"));

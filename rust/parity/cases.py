@@ -1033,8 +1033,90 @@ def payload_widget_cases():
     return cases
 
 
+def context_cache_cases():
+    """The context size widgets, the cache widgets, the Nerd Font compaction
+    icon, and items whose color is the empty string."""
+    cases = []
+    labels = [{}, {'rawValue': True}, {'metadata': {'label': 'L='}}]
+    size_line = [item(kind, id=f'{kind}{position}', **options) for kind in ('context-length', 'context-window') for position, options in enumerate(labels)]
+    cache_options = [{}, {'rawValue': True}, {'metadata': {'hide': 'empty'}}, {'metadata': {'cacheScopeSession': 'true'}},
+                     {'rawValue': True, 'metadata': {'cacheScopeSession': 'true', 'hide': 'zero, empty'}}, {'metadata': {'cacheScopeSession': 'false', 'label': 'C '}},
+                     {'metadata': {'cacheScopeSession': 'yes', 'hide': 'zero'}}]
+    cache_line = [item(kind, id=f'{kind}{position}', **options) for kind in ('cache-read', 'cache-write') for position, options in enumerate(cache_options)]
+    transcripts = ('simple', 'big-numbers', 'compaction-last', 'compaction', 'empty', 'odd-shapes', 'in-flight', 'sidechain')
+    files = {f'transcripts/{name}.jsonl': {'content': TRANSCRIPTS[name]} for name in transcripts}
+    payloads = {
+        **CONTEXT_PAYLOADS,
+        'object-zero': {'context_window': {'context_window_size': 200_000, 'current_usage': usage(0, 0, 0, 0)}},
+        'object-empty': {'context_window': {'context_window_size': 200_000, 'current_usage': {}}},
+        'object-read-only': {'context_window': {'context_window_size': 1_000_000, 'current_usage': {'cache_read_input_tokens': 85_000}}},
+        'object-write-only': {'context_window': {'context_window_size': 200_000, 'current_usage': usage(0, 7, 0, 999)}},
+        'object-thirds': {'context_window': {'context_window_size': 200_000, 'current_usage': usage(1, 0, 1, 1)}},
+        'object-millions': {'context_window': {'context_window_size': 2_000_000, 'current_usage': usage(999_949, 1, 999_950, 1_534_000)}},
+        'object-negative': {'context_window': {'context_window_size': 200_000, 'current_usage': usage(-5, 0, 1200, -1)}},
+        'object-fraction': {'context_window': {'context_window_size': 200_000, 'current_usage': usage(1000.5, 0, 2000.25, 0)}},
+        'window-fraction': {'context_window': {'context_window_size': 200_000.5, 'current_usage': 5}},
+        'window-small': {'context_window': {'context_window_size': 999, 'current_usage': 5}},
+        'window-million': {'context_window': {'context_window_size': 999_950, 'current_usage': 999_949}},
+        'model-only': {'model': {'id': 'claude-fable-5-2', 'display_name': 'Fable 5.2'}},
+        'model-1m': {'model': {'display_name': 'Opus 4.1 (1M context)'}},
+    }
+    for payload_name, payload in payloads.items():
+        for transcript in (None,) + transcripts:
+            full = dict(payload) if transcript is None else {**payload, 'transcript_path': f'__HOME__/transcripts/{transcript}.jsonl'}
+            cases.append(case(f'context-size/{payload_name}/{transcript}', [size_line, cache_line], payload=full, files=files, width='300', settings={'defaultSeparator': '|'}))
+    for name, extra in (('minimalist', {'minimalistMode': True}), ('padding', {'defaultPadding': ' ', 'inheritSeparatorColors': True}), ('level0', {'colorLevel': 0}), ('level3', {'colorLevel': 3})):
+        full = {**payloads['object'], 'transcript_path': '__HOME__/transcripts/simple.jsonl'}
+        cases.append(case(f'context-size/settings/{name}', [size_line, cache_line], payload=full, files=files, width='300', settings={'defaultSeparator': '|', **extra}))
+    cases.append(case('context-size/missing-transcript', [size_line, cache_line], payload={'transcript_path': '__HOME__/transcripts/nope.jsonl'}, width='300'))
+    cases.append(case('context-size/env-override', [size_line], payload=payloads['object'], width='300', env={'CCSTATUSLINE_CONTEXT_WINDOW_SIZE': '1m'}))
+    # The layout these widgets were ported for.
+    mine = [[item('context-bar', color='brightBlue', bold=True, metadata={'display': 'slider-only'}), sep(character=' '), item('context-length', rawValue=True, merge=True, color='brightBlue'),
+             text('/', color='brightBlue', merge=True), item('context-window', rawValue=True, color='brightBlue'), flex(),
+             item('compaction-counter', color='brightCyan', bold=True, metadata={'showReclaimed': 'false', 'showTriggers': 'false', 'nerdFont': 'true', 'hide': 'zero'})],
+            [text('Cache:   ', color='green', bold=True), item('cache-read', bold=True, rawValue=True, metadata={'hide': 'empty'}), sep(character='|'),
+             item('cache-write', color='brightGreen', bold=True, rawValue=True, metadata={'cacheScopeSession': 'false', 'hide': 'empty'}), flex(),
+             item('current-working-dir', color='', bold=True, rawValue=True, metadata={'fishStyle': 'true'})]]
+    for payload_name in ('object', 'number', 'percent', 'none', 'object-zero', 'object-millions'):
+        for transcript in ('simple', 'compaction'):
+            full = {**payloads[payload_name], 'cwd': '/home/user/work/WebApp', 'transcript_path': f'__HOME__/transcripts/{transcript}.jsonl'}
+            for width in ('200', '40'):
+                cases.append(case(f'context-size/layout/{payload_name}/{transcript}/{width}', mine, payload=full, files=files, width=width, settings={'flexMode': 'full', 'colorLevel': 2}))
+
+    nerd = [{'nerdFont': 'true'}, {'nerdFont': 'true', 'showTriggers': 'true', 'showReclaimed': 'true'}, {'nerdFont': 'true', 'hide': 'zero'}, {'nerdFont': 'true', 'format': 'number'},
+            {'nerdFont': 'true', 'format': 'text-and-number'}, {'nerdFont': 'true', 'format': 'bogus'}, {'nerdFont': 'true', 'format': ''}, {'nerdFont': 'true', 'metric': 'auto'},
+            {'nerdFont': 'true', 'metric': 'reclaimed'}, {'nerdFont': 'false'}, {'nerdFont': 'TRUE'}, {'nerdFont': 'true', 'format': 'icon-space-number'}]
+    nerd_line = [item('compaction-counter', id=f'n{index}', metadata=metadata, rawValue=index % 2 == 1) for index, metadata in enumerate(nerd)]
+    for name in ('empty', 'simple', 'compaction', 'compaction-last', 'odd-shapes'):
+        payload = {'transcript_path': f'__HOME__/transcripts/{name}.jsonl'}
+        for padding, default_separator in itertools.product((None, ' '), (None, '|', ' ')):
+            settings = {key: value for key, value in (('defaultPadding', padding), ('defaultSeparator', default_separator)) if value is not None}
+            cases.append(case(f'compaction-nerd/{name}/pad={padding!r}/sep={default_separator!r}', [nerd_line], payload=payload, files=files, width='300', settings=settings))
+        icon = item('compaction-counter', metadata={'nerdFont': 'true'})
+        for width in ('1', '6', '7', '8', '9', '12', '30'):
+            cases.append(case(f'compaction-nerd/{name}/width/{width}', [[icon, sep(character=' '), text('after', merge=True), icon, flex(), {**icon, 'id': 'end', 'backgroundColor': 'bgBlue', 'bold': True}]], payload=payload, files=files, width=width))
+    cases.append(no_terminal('compaction-nerd/no-terminal', [[item('compaction-counter', metadata={'nerdFont': 'true'}), flex(), text('z')]]))
+
+    effort = {'effort': {'level': 'high'}, 'model': 'opus'}
+    empty_line = [text('alpha', color=''), sep(color=''), text('beta', color='', bold=True), sep(), item('model', color=''), sep(character='-', color='', bold=True), text('(p) q', color='', dim='parens'),
+                  sep(character=','), item('thinking-effort', color='', metadata={'levelColors': 'true'}), flex(), text('end', color='', backgroundColor='bgCyan'), text('m', color='', merge=True), text('n', color='', dim=True)]
+    overrides = [{}, {'inheritSeparatorColors': True}, {'defaultSeparator': '|'}, {'defaultSeparator': '|', 'inheritSeparatorColors': True}, {'overrideForegroundColor': 'green'},
+                 {'overrideBackgroundColor': 'bgMagenta', 'defaultPadding': ' '}, {'defaultPadding': ' ', 'inheritSeparatorColors': True, 'defaultSeparator': '-'}, {'globalBold': True}, {'minimalistMode': True}]
+    for level, (index, override) in itertools.product((0, 1, 2, 3), enumerate(overrides)):
+        cases.append(case(f'empty-color/level{level}/{index}', [empty_line, [text('only', color='')]], payload=effort, width='120', settings={'colorLevel': level, **override}))
+    cases.append(no_terminal('empty-color/no-terminal', [empty_line], payload=effort))
+    cases.append(case('empty-color/command', [[command('printf "\\033[31mred\\033[0m plain"', color='', preserveColors=True), sep(), command('echo out', id='c2', color='')]]))
+    for index, override in enumerate(({}, {'overrideBackgroundColor': 'bgBlue'}, {'overrideForegroundColor': 'red', 'defaultPadding': ' '}, {'globalBold': True})):
+        cases.append(case(f'empty-color/command-background/{index}', [[command('printf "\\033[31mred\\033[0m plain"', color='', backgroundColor='', preserveColors=True, bold=True), sep(),
+                                                                     command('printf "\\033[32mgreen\\033[0m tail"', id='c2', backgroundColor='', preserveColors=True, maxWidth=7), sep(), command('echo out', id='c3', backgroundColor='')]], settings=override))
+    background_line = [text('alpha', backgroundColor=''), sep(backgroundColor=''), text('beta', color='', backgroundColor=''), sep(color='', backgroundColor=''), item('model', backgroundColor='', bold=True), flex(), text('end')]
+    for index, override in enumerate(overrides):
+        cases.append(case(f'empty-color/background/{index}', [background_line], payload=effort, width='120', settings=override))
+    return cases
+
+
 def all_cases():
-    cases = layout_cases() + widget_cases() + transcript_cases() + effort_cases() + git_cases() + usage_cases() + command_cases() + unicode_cases() + block_cases() + usage_fetch_cases() + usage_api_cases() + payload_widget_cases()
+    cases = layout_cases() + widget_cases() + transcript_cases() + effort_cases() + git_cases() + usage_cases() + command_cases() + unicode_cases() + block_cases() + usage_fetch_cases() + usage_api_cases() + payload_widget_cases() + context_cache_cases()
     names = [entry['name'] for entry in cases]
     assert len(names) == len(set(names)), 'duplicate case names'
     return cases
